@@ -185,3 +185,25 @@ export function clearEntrySchedule(id: string) {
 export function getScheduledEntries(params?: ScheduledEntryFilter) {
   return get<ListResponse<Entry>>('/content/entries/scheduled', { params })
 }
+
+// ============ 关联条目选项 API ============
+
+export interface EntryOptionItem {
+  id: string
+  schema_id: string
+  schema_name: string
+  title: string
+  updated_at: string
+}
+
+export interface EntryOptionsParams {
+  schema_id: string
+  search?: string
+  page?: number
+  page_size?: number
+}
+
+// 获取关联条目选项（用于 relation 字段的搜索下拉）
+export function getEntryOptions(params: EntryOptionsParams) {
+  return get<ListResponse<EntryOptionItem>>('/content/entries/options', { params })
+}
