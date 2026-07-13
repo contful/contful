@@ -203,6 +203,23 @@ type BatchResponse struct {
 }
 
 // unwrapEntryValue 从 JSONB {"value": X} 包装中提取原始值
+// EntryOptionItem options 接口返回的单个条目选项
+type EntryOptionItem struct {
+	ID         uuid.UUID `json:"id"`
+	SchemaID   uuid.UUID `json:"schema_id"`
+	SchemaName string    `json:"schema_name"`
+	Title      string    `json:"title"`
+	UpdatedAt  string    `json:"updated_at"`
+}
+
+// EntryOptionsResponse options 接口分页响应
+type EntryOptionsResponse struct {
+	Items    []EntryOptionItem `json:"items"`
+	Total    int64             `json:"total"`
+	Page     int               `json:"page"`
+	PageSize int               `json:"page_size"`
+}
+
 func unwrapEntryValue(v JSONB) interface{} {
 	if v == nil {
 		return nil

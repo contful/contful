@@ -50,6 +50,7 @@ export type FieldType =
   | 'url'
   | 'json'
   | 'enum'
+  | 'relation'
 
 export const FIELD_TYPES: Record<FieldType, { labelKey: string; icon: string }> = {
   text: { labelKey: 'fieldTypes.text', icon: 'text' },
@@ -62,6 +63,7 @@ export const FIELD_TYPES: Record<FieldType, { labelKey: string; icon: string }> 
   url: { labelKey: 'fieldTypes.url', icon: 'link' },
   json: { labelKey: 'fieldTypes.json', icon: 'code' },
   enum: { labelKey: 'fieldTypes.enum', icon: 'list' },
+  relation: { labelKey: 'fieldTypes.relation', icon: 'share' },
 }
 
 export interface ContentSchemaCreate {

@@ -80,4 +80,7 @@ var FieldTypes = []string{
 	"url",       // URL（网页链接 / 媒体文件地址 / 图片 URL）
 	"json",      // JSON
 	"enum",      // 枚举
+	"relation",  // 关联
+	"media",     // 媒体
+	"password",  // 密码
 }

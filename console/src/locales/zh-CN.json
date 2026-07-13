@@ -257,7 +257,15 @@
     "displayNameRequired": "请输入显示名称",
     "typeRequired": "请选择字段类型",
     "pageTitle": "页面标题",
-    "collectionOrSingle": "集合/单条"
+    "collectionOrSingle": "集合/单条",
+    "targetSchemas": "目标内容模型",
+    "multiple": "多选",
+    "singleSelect": "单选",
+    "multiSelect": "多选",
+    "searchEntries": "搜索条目...",
+    "noMatch": "无匹配结果",
+    "selectedEntries": "已选条目",
+    "relationHint": "选择要关联的条目"
   },
   "fieldTypes": {
     "text": "单行文本",
