@@ -519,6 +519,27 @@ func (r *EntryRepository) ListScheduled(ctx context.Context, siteID uuid.UUID, f
 	return entries, total, nil
 }
 
+// FindReferencingEntries 查找引用了指定条目的所有条目
+// 返回引用了 entryID 的条目列表（ID + schema name）
+func (r *EntryRepository) FindReferencingEntries(ctx context.Context, entryID string) ([]model.ReferencingEntry, error) {
+	var results []model.ReferencingEntry
+	jsonbValue := fmt.Sprintf(`{"refs":[{"id":"%s"}]}`, entryID)
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT DISTINCT e.id AS entry_id, cs.name AS schema_name
+		FROM contful_entry_values ev
+		JOIN contful_fields f ON f.id = ev.field_id
+		JOIN contful_entries e ON e.id = ev.entry_id
+		JOIN contful_schemas cs ON cs.id = e.schema_id
+		WHERE f.field_type = 'relation'
+		  AND ev.value @> ?::jsonb
+		  AND e.deleted_time IS NULL
+	`, jsonbValue).Scan(&results).Error
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
 // applyRelationFilter 为查询添加 relation 反向过滤条件
 // 使用 PostgreSQL JSONB @> 操作符进行包含查询
 func applyRelationFilter(query *gorm.DB, fieldName string, refID string) *gorm.DB {

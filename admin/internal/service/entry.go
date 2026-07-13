@@ -257,6 +257,11 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 	return entry, nil
 }
 
+// checkEntryReferences 检查条目是否被其他条目的 relation 字段引用
+func (s *EntryService) checkEntryReferences(ctx context.Context, entryID uuid.UUID) ([]model.ReferencingEntry, error) {
+	return s.entryRepo.FindReferencingEntries(ctx, entryID.String())
+}
+
 // Delete 删除条目
 func (s *EntryService) Delete(ctx context.Context, siteID uuid.UUID, id uuid.UUID) error {
 	entry, err := s.entryRepo.GetByID(ctx, id)
@@ -270,6 +275,15 @@ func (s *EntryService) Delete(ctx context.Context, siteID uuid.UUID, id uuid.UUI
 	// 验证站点权限
 	if entry.SiteID != siteID {
 		return ErrEntryNotFound
+	}
+
+	// 级联删除保护：检查是否被其他条目引用
+	refs, err := s.checkEntryReferences(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(refs) > 0 {
+		return &ReferencedError{Refs: refs}
 	}
 
 	return s.entryRepo.Delete(ctx, id)
@@ -423,20 +437,32 @@ func (s *EntryService) ClearSchedule(ctx context.Context, siteID uuid.UUID, id u
 
 // BatchDelete 批量删除
 func (s *EntryService) BatchDelete(ctx context.Context, siteID uuid.UUID, ids []uuid.UUID) (*model.BatchResponse, error) {
-	// 验证站点权限
+	// 验证站点权限并检查引用
 	var validIDs []uuid.UUID
+	var referencedIDs []uuid.UUID
 	for _, id := range ids {
 		entry, err := s.entryRepo.GetByID(ctx, id)
 		if err != nil {
 			continue // 跳过不存在的
 		}
-		if entry.SiteID == siteID {
-			validIDs = append(validIDs, id)
+		if entry.SiteID != siteID {
+			continue
 		}
+		// 级联删除保护
+		refs, err := s.checkEntryReferences(ctx, id)
+		if err != nil {
+			continue // 查询失败则跳过
+		}
+		if len(refs) > 0 {
+			referencedIDs = append(referencedIDs, id)
+			continue
+		}
+		validIDs = append(validIDs, id)
 	}
 
+	failedCount := len(ids) - len(validIDs)
 	if len(validIDs) == 0 {
-		return &model.BatchResponse{SuccessCount: 0, FailedCount: len(ids)}, nil
+		return &model.BatchResponse{SuccessCount: 0, FailedCount: failedCount}, nil
 	}
 
 	count, err := s.entryRepo.BatchDelete(ctx, validIDs)
@@ -859,6 +885,20 @@ func applyRelationFilter(query *gorm.DB, fieldName string, refID string) *gorm.D
 
 // 错误定义
 var (
-	ErrEntryNotFound = errors.New("entry not found")
+	ErrEntryNotFound  = errors.New("entry not found")
+	ErrEntryReferenced = errors.New("entry is referenced by other entries")
 	// ErrContentSchemaNotFound 定义在 content_type.go 中
 )
+
+// ReferencedError 条目被引用错误（携带引用详情）
+type ReferencedError struct {
+	Refs []model.ReferencingEntry
+}
+
+func (e *ReferencedError) Error() string {
+	return "entry is referenced by other entries"
+}
+
+func (e *ReferencedError) Is(target error) bool {
+	return target == ErrEntryReferenced
+}

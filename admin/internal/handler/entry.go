@@ -407,6 +407,19 @@ func (h *EntryHandler) handleError(c *gin.Context, err error) {
 		middleware.NotFound(c, "entry not found")
 	case errors.Is(err, service.ErrContentSchemaNotFound):
 		middleware.BadRequest(c, "content type not found")
+	case errors.Is(err, service.ErrEntryReferenced):
+		var refErr *service.ReferencedError
+		if errors.As(err, &refErr) {
+			c.JSON(http.StatusConflict, model.Response{
+				Code: http.StatusConflict,
+				Msg:  "条目被引用，无法删除",
+				Data: gin.H{
+					"referencing_entries": refErr.Refs,
+				},
+			})
+		} else {
+			middleware.Conflict(c, "条目被引用，无法删除")
+		}
 	default:
 		middleware.InternalError(c, err.Error())
 	}

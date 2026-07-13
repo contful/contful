@@ -32,6 +32,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import TableToolbar from '@/components/common/TableToolbar.vue'
 import RichTextEditor from '@/components/RichTextEditor.vue'
 import JsonEditor from '@/components/JsonEditor.vue'
+import RelationInput from '@/components/RelationInput.vue'
 import ScheduleCalendar from './ScheduleCalendar.vue'
 
 // 类型守卫：处理 unknown 类型的 error 参数
@@ -837,6 +838,18 @@ onMounted(() => {
                 </t-button>
               </template>
             </t-input>
+          </t-form-item>
+
+          <!-- relation -->
+          <t-form-item
+            v-else-if="field.field_type === 'relation'"
+            :label="field.label"
+          >
+            <RelationInput
+              :model-value="formData[field.name]?.refs || []"
+              @update:model-value="(val: any) => formData[field.name] = { refs: val }"
+              :field="field"
+            />
           </t-form-item>
 
           <!-- fallback: text input -->

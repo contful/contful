@@ -87,6 +87,12 @@ type EntryVersion struct {
 	ChangeSummary string    `json:"change_summary" gorm:"type:text"`
 }
 
+// ReferencingEntry 引用条目信息（用于级联删除保护）
+type ReferencingEntry struct {
+	EntryID    string `json:"entry_id"`
+	SchemaName string `json:"schema_name"`
+}
+
 // TableName 表名
 func (EntryVersion) TableName() string {
 	return "contful_entry_versions"
