@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/contful/contful/admin/internal/middleware"
 	"github.com/contful/contful/admin/internal/model"
@@ -42,6 +43,7 @@ func (h *EntryHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	entries := rg.Group("/content/entries")
 	{
 		entries.GET("", h.List)
+		entries.GET("/options", h.GetOptions)
 		entries.POST("", h.Create)
 		entries.GET("/:id", h.Get)
 		entries.PUT("/:id", h.Update)
@@ -97,7 +99,27 @@ func (h *EntryHandler) Get(c *gin.Context) {
 		return
 	}
 
-	middleware.OK(c, entry.ToResponse())
+	resp := entry.ToResponse()
+
+	// 支持 ?populate=field1,field2 展开关联
+	populateStr := c.Query("populate")
+	if populateStr != "" {
+		populateFields := strings.Split(populateStr, ",")
+		// trim whitespace
+		for i := range populateFields {
+			populateFields[i] = strings.TrimSpace(populateFields[i])
+		}
+		resolved, err := h.entryService.PopulateRelations(c.Request.Context(), []*model.Entry{entry}, populateFields)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		if rd, ok := resolved[entry.ID.String()]; ok {
+			resp.Resolved = rd
+		}
+	}
+
+	middleware.OK(c, resp)
 }
 
 // List 列出条目
@@ -125,6 +147,20 @@ func (h *EntryHandler) List(c *gin.Context) {
 	if keyword := c.Query("keyword"); keyword != "" {
 		filter.Keyword = &keyword
 	}
+	// 解析 filter[field_name.id]=xxx 格式的 relation 反向过滤
+	relationFilters := make(map[string]string)
+	for key, values := range c.Request.URL.Query() {
+		// 匹配 filter[*.id] 格式
+		if strings.HasPrefix(key, "filter[") && strings.HasSuffix(key, ".id]") {
+			fieldName := key[7 : len(key)-4] // 提取 "filter[" 和 ".id]" 之间的字段名
+			if fieldName != "" && len(values) > 0 && values[0] != "" {
+				relationFilters[fieldName] = values[0]
+			}
+		}
+	}
+	if len(relationFilters) > 0 {
+		filter.RelationFilters = relationFilters
+	}
 	// 排序参数
 	filter.SortField = c.DefaultQuery("sort_field", "updated_time")
 	filter.SortOrder = c.DefaultQuery("sort_order", "desc")
@@ -147,6 +183,50 @@ func (h *EntryHandler) List(c *gin.Context) {
 		Page:     page,
 		PageSize: pageSize,
 	})
+}
+
+// GetOptions 获取关联字段可选条目列表
+func (h *EntryHandler) GetOptions(c *gin.Context) {
+	siteID := middleware.GetSiteID(c)
+
+	// 解析 schema_id（逗号分隔，可多值）
+	schemaIDStr := c.Query("schema_id")
+	if schemaIDStr == "" {
+		middleware.BadRequest(c, "schema_id is required")
+		return
+	}
+
+	schemaIDParts := strings.Split(schemaIDStr, ",")
+	schemaIDs := make([]uuid.UUID, 0, len(schemaIDParts))
+	for _, p := range schemaIDParts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		id, err := uuid.Parse(p)
+		if err != nil {
+			middleware.BadRequest(c, "invalid schema_id: "+p)
+			return
+		}
+		schemaIDs = append(schemaIDs, id)
+	}
+
+	if len(schemaIDs) == 0 {
+		middleware.BadRequest(c, "schema_id is required")
+		return
+	}
+
+	search := c.Query("search")
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+
+	resp, err := h.entryService.GetOptions(c.Request.Context(), siteID, schemaIDs, search, page, pageSize)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+
+	middleware.OK(c, resp)
 }
 
 // Update 更新条目

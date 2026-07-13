@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/contful/contful/admin/internal/model"
@@ -14,6 +15,12 @@ import (
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
+
+// RelationConfig relation 字段配置
+type RelationConfig struct {
+	TargetSchemas []string `json:"target_schemas"`
+	Multiple      bool     `json:"multiple"`
+}
 
 // EntryService 条目服务
 type EntryService struct {
@@ -549,6 +556,13 @@ func (s *EntryService) parseAndValidateValues(ctx context.Context, fields []mode
 		// 设置辅助列（用于索引和查询）
 		s.setAuxiliaryValue(&entryValue, &field, value)
 
+		// relation 类型值校验
+		if field.FieldType == "relation" {
+			if err := s.validateRelationValue(field, value); err != nil {
+				return nil, err
+			}
+		}
+
 		result = append(result, entryValue)
 	}
 
@@ -590,7 +604,257 @@ func (s *EntryService) setAuxiliaryValue(entryValue *model.EntryValue, field *mo
 				entryValue.DatetimeValue = &t
 			}
 		}
+	case "relation":
+		// 存储第一个 ref 的 id 到 text_value，用于搜索索引
+		if v, ok := value.(map[string]interface{}); ok {
+			if refs, ok := v["refs"].([]interface{}); ok && len(refs) > 0 {
+				if ref, ok := refs[0].(map[string]interface{}); ok {
+					if id, ok := ref["id"].(string); ok {
+						entryValue.TextValue = &id
+					}
+				}
+			}
+		}
 	}
+}
+
+// ============ Relation 字段方法 ============
+
+// validateRelationValue 校验 relation 字段值
+func (s *EntryService) validateRelationValue(field model.Field, rawValue interface{}) error {
+	// 从 field.Config 中提取 relation 配置
+	cfgMap, ok := field.Config["relation"]
+	if !ok {
+		return fmt.Errorf("field %s: relation config not found", field.Name)
+	}
+
+	cfgJSON, err := json.Marshal(cfgMap)
+	if err != nil {
+		return fmt.Errorf("field %s: failed to parse relation config", field.Name)
+	}
+
+	var cfg RelationConfig
+	if err := json.Unmarshal(cfgJSON, &cfg); err != nil {
+		return fmt.Errorf("field %s: invalid relation config", field.Name)
+	}
+
+	// 空值允许
+	if rawValue == nil {
+		return nil
+	}
+
+	v, ok := rawValue.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("field %s: relation value must be an object with refs", field.Name)
+	}
+
+	refsRaw, hasRefs := v["refs"]
+	if !hasRefs {
+		return nil // 无 refs 允许
+	}
+
+	refs, ok := refsRaw.([]interface{})
+	if !ok {
+		return fmt.Errorf("field %s: refs must be an array", field.Name)
+	}
+
+	if len(refs) == 0 {
+		return nil
+	}
+
+	// 校验 multiple 限制
+	if !cfg.Multiple && len(refs) > 1 {
+		return fmt.Errorf("field %s: single select only accepts 1 ref, got %d", field.Name, len(refs))
+	}
+
+	// 构建允许的 schema 集合
+	allowedSchemas := make(map[string]bool)
+	for _, s := range cfg.TargetSchemas {
+		allowedSchemas[s] = true
+	}
+
+	for i, ref := range refs {
+		r, ok := ref.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("field %s: refs[%d] must be an object with schema and id", field.Name, i)
+		}
+
+		schema, _ := r["schema"].(string)
+		if schema == "" {
+			return fmt.Errorf("field %s: refs[%d].schema is required", field.Name, i)
+		}
+
+		if !allowedSchemas[schema] {
+			return fmt.Errorf("field %s: schema '%s' not allowed in refs[%d], allowed: %v", field.Name, schema, i, cfg.TargetSchemas)
+		}
+
+		id, _ := r["id"].(string)
+		if id == "" {
+			return fmt.Errorf("field %s: refs[%d].id is required", field.Name, i)
+		}
+	}
+
+	return nil
+}
+
+// GetOptions 获取关联字段可选条目列表
+func (s *EntryService) GetOptions(ctx context.Context, siteID uuid.UUID, schemaIDs []uuid.UUID, search string, page, pageSize int) (*model.EntryOptionsResponse, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
+
+	items, total, err := s.entryRepo.GetEntryOptions(ctx, siteID, schemaIDs, search, page, pageSize)
+	if err != nil {
+		return nil, err
+	}
+
+	return &model.EntryOptionsResponse{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
+}
+
+// PopulateRelations 展开 relation 字段引用，获取被引用条目的基本信息
+// 返回 map[entryID]map[fieldName]resolvedEntries
+func (s *EntryService) PopulateRelations(ctx context.Context, entries []*model.Entry, populateFields []string) (map[string]map[string]interface{}, error) {
+	if len(entries) == 0 || len(populateFields) == 0 {
+		return nil, nil
+	}
+
+	// 构建需要 populate 的字段集合
+	populateSet := make(map[string]bool)
+	for _, f := range populateFields {
+		populateSet[f] = true
+	}
+
+	// 收集所有需要查询的 ref: map[entryID]map[refID]bool
+	type refKey struct {
+		Schema string
+		ID     string
+	}
+	entryRefs := make(map[string][]refKey)       // entryID -> refs for that entry
+	fieldRefMap := make(map[string]map[refKey][]string) // entryID -> refKey -> fieldNames
+	allRefs := make(map[refKey]bool)
+
+	for _, entry := range entries {
+		entryIDStr := entry.ID.String()
+		for _, ev := range entry.Values {
+			if ev.Field == nil {
+				continue
+			}
+			fieldName := ev.Field.Name
+			if !populateSet[fieldName] {
+				continue
+			}
+			if ev.Field.FieldType != "relation" {
+				continue
+			}
+
+			// 解析 value 中的 refs
+			refsRaw, ok := ev.Value["refs"]
+			if !ok {
+				continue
+			}
+			refs, ok := refsRaw.([]interface{})
+			if !ok {
+				continue
+			}
+
+			for _, r := range refs {
+				ref, ok := r.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				schema, _ := ref["schema"].(string)
+				id, _ := ref["id"].(string)
+				if schema == "" || id == "" {
+					continue
+				}
+
+				rk := refKey{Schema: schema, ID: id}
+				allRefs[rk] = true
+				entryRefs[entryIDStr] = append(entryRefs[entryIDStr], rk)
+
+				if fieldRefMap[entryIDStr] == nil {
+					fieldRefMap[entryIDStr] = make(map[refKey][]string)
+				}
+				fieldRefMap[entryIDStr][rk] = append(fieldRefMap[entryIDStr][rk], fieldName)
+			}
+		}
+	}
+
+	if len(allRefs) == 0 {
+		return nil, nil
+	}
+
+	// 批量查询被引用的条目
+	refIDs := make([]string, 0, len(allRefs))
+	for rk := range allRefs {
+		refIDs = append(refIDs, rk.ID)
+	}
+
+	refEntries, err := s.entryRepo.GetByIDsWithValues(ctx, refIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch referenced entries: %w", err)
+	}
+
+	// 构建 refID -> entry 的映射
+	refEntryMap := make(map[string]*model.Entry)
+	for i := range refEntries {
+		refEntryMap[refEntries[i].ID.String()] = &refEntries[i]
+	}
+
+	// 构建返回结果: map[entryID]map[fieldName][]resolvedEntry
+	result := make(map[string]map[string]interface{})
+	for entryIDStr, refs := range entryRefs {
+		fieldResolved := make(map[string]interface{})
+		seen := make(map[string]map[string]bool) // fieldName -> entryID -> seen
+
+		for _, rk := range refs {
+			refEntry, ok := refEntryMap[rk.ID]
+			if !ok {
+				continue
+			}
+
+			fieldNames := fieldRefMap[entryIDStr][rk]
+			for _, fn := range fieldNames {
+				if seen[fn] == nil {
+					seen[fn] = make(map[string]bool)
+				}
+				if seen[fn][rk.ID] {
+					continue
+				}
+				seen[fn][rk.ID] = true
+
+				existing, _ := fieldResolved[fn].([]interface{})
+				fieldResolved[fn] = append(existing, refEntry.ToResponse())
+			}
+		}
+
+		if len(fieldResolved) > 0 {
+			result[entryIDStr] = fieldResolved
+		}
+	}
+
+	return result, nil
+}
+
+// applyRelationFilter 为查询添加 relation 反向过滤条件
+// 使用 PostgreSQL JSONB @> 操作符进行包含查询
+func applyRelationFilter(query *gorm.DB, fieldName string, refID string) *gorm.DB {
+	jsonbValue := fmt.Sprintf(`{"refs":[{"id":"%s"}]}`, refID)
+	return query.Where(`EXISTS (
+		SELECT 1 FROM contful_entry_values ev
+		JOIN contful_fields f ON f.id = ev.field_id
+		WHERE ev.entry_id = contful_entries.id
+		AND f.name = ? AND f.field_type = ?
+		AND ev.value @> ?::jsonb
+	)`, fieldName, "relation", jsonbValue)
 }
 
 // 错误定义

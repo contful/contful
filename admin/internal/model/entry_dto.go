@@ -64,6 +64,7 @@ type EntryResponse struct {
 	CreatedTime    time.Time                `json:"created_time"`
 	UpdatedTime    time.Time                `json:"updated_time"`
 	Values         map[string]interface{}   `json:"values,omitempty"`
+	Resolved       map[string]interface{}   `json:"_resolved,omitempty"`
 	ContentSchema    *ContentSchemaResponse     `json:"content_schema,omitempty"`
 }
 
@@ -85,12 +86,13 @@ type EntryListResponse struct {
 
 // EntryListFilter 条目列表过滤条件
 type EntryListFilter struct {
-	ContentSchemaID *uuid.UUID   `json:"schema_id"`
-	Status        *EntryStatus `json:"status"`
-	Locale        *string      `json:"locale"`
-	Keyword       *string      `json:"keyword"`         // 搜索标题或内容
-	SortField     string       `json:"sort_field"`     // 排序字段
-	SortOrder     string       `json:"sort_order"`     // 排序方向: asc, desc
+	ContentSchemaID *uuid.UUID         `json:"schema_id"`
+	Status          *EntryStatus       `json:"status"`
+	Locale          *string            `json:"locale"`
+	Keyword         *string            `json:"keyword"`          // 搜索标题或内容
+	SortField       string             `json:"sort_field"`       // 排序字段
+	SortOrder       string             `json:"sort_order"`       // 排序方向: asc, desc
+	RelationFilters map[string]string  `json:"-"`                // relation 反向过滤: map[field_name]ref_id
 }
 
 // ToResponse 转换为响应

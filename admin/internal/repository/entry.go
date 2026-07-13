@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/contful/contful/admin/internal/model"
 
@@ -73,6 +74,29 @@ func (r *EntryRepository) GetByIDWithType(ctx context.Context, id uuid.UUID) (*m
 	return &entry, nil
 }
 
+// GetByIDsWithValues 根据 ID 列表批量获取条目及其字段值
+func (r *EntryRepository) GetByIDsWithValues(ctx context.Context, ids []string) ([]model.Entry, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var entries []model.Entry
+	err := r.db.WithContext(ctx).
+		Preload("ContentSchema", func(db *gorm.DB) *gorm.DB {
+			return db.Preload("Fields", func(db *gorm.DB) *gorm.DB {
+				return db.Order("sort_order ASC")
+			})
+		}).
+		Preload("Values", func(db *gorm.DB) *gorm.DB {
+			return db.Preload("Field")
+		}).
+		Where("id IN ?", ids).
+		Find(&entries).Error
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
 // ListBySite 列出站点的条目
 func (r *EntryRepository) ListBySite(ctx context.Context, siteID uuid.UUID, filter *model.EntryListFilter, page, pageSize int) ([]model.Entry, int64, error) {
 	var entries []model.Entry
@@ -90,6 +114,10 @@ func (r *EntryRepository) ListBySite(ctx context.Context, siteID uuid.UUID, filt
 		}
 		if filter.Locale != nil {
 			query = query.Where("locale = ?", *filter.Locale)
+		}
+		// relation 反向过滤
+		for fieldName, refID := range filter.RelationFilters {
+			query = applyRelationFilter(query, fieldName, refID)
 		}
 	}
 
@@ -135,6 +163,10 @@ func (r *EntryRepository) ListByContentSchema(ctx context.Context, siteID uuid.U
 				WHERE ev.entry_id = entries.id
 				AND (ev.text_value ILIKE ? OR CAST(ev.value AS TEXT) ILIKE ?)
 			)`, keyword, keyword)
+		}
+		// relation 反向过滤
+		for fieldName, refID := range filter.RelationFilters {
+			query = applyRelationFilter(query, fieldName, refID)
 		}
 	}
 
@@ -193,6 +225,104 @@ func (r *EntryRepository) CountByContentSchema(ctx context.Context, contentTypeI
 		Where("schema_id = ?", contentTypeID).
 		Count(&count).Error
 	return count, err
+}
+
+// GetEntryOptions 获取关联字段可选条目列表
+// 查询指定 schema 下 title 匹配 search 的 entries，按 updated_time DESC 排序
+func (r *EntryRepository) GetEntryOptions(ctx context.Context, siteID uuid.UUID, schemaIDs []uuid.UUID, search string, page, pageSize int) ([]model.EntryOptionItem, int64, error) {
+	if len(schemaIDs) == 0 {
+		return []model.EntryOptionItem{}, 0, nil
+	}
+
+	type optionRow struct {
+		ID         uuid.UUID
+		SchemaID   uuid.UUID
+		SchemaName string
+		Title      string
+		UpdatedAt  string
+	}
+
+	// 构建搜索条件
+	searchPattern := ""
+	searchCondition := "1=1"
+	if search != "" {
+		searchPattern = "%" + search + "%"
+		searchCondition = "title_ev.text_value ILIKE ?"
+	}
+
+	// count query
+	var total int64
+	countSQL := fmt.Sprintf(`
+		SELECT COUNT(*) FROM contful_entries e
+		JOIN contful_schemas cs ON cs.id = e.schema_id
+		LEFT JOIN LATERAL (
+			SELECT ev.text_value FROM contful_entry_values ev
+			JOIN contful_fields f ON f.id = ev.field_id
+			WHERE ev.entry_id = e.id AND f.schema_id = e.schema_id
+			AND f.name IN ('title', 'name') AND f.field_type = 'text'
+			AND ev.text_value IS NOT NULL AND ev.text_value != ''
+			ORDER BY CASE f.name WHEN 'title' THEN 1 WHEN 'name' THEN 2 END
+			LIMIT 1
+		) title_ev ON true
+		WHERE e.schema_id IN ? AND e.site_id = ? AND e.deleted_time IS NULL AND %s
+	`, searchCondition)
+
+	if search != "" {
+		if err := r.db.WithContext(ctx).Raw(countSQL, schemaIDs, siteID, searchPattern).Scan(&total).Error; err != nil {
+			return nil, 0, err
+		}
+	} else {
+		if err := r.db.WithContext(ctx).Raw(countSQL, schemaIDs, siteID).Scan(&total).Error; err != nil {
+			return nil, 0, err
+		}
+	}
+
+	// data query
+	dataSQL := fmt.Sprintf(`
+		SELECT e.id, e.schema_id, cs.name AS schema_name,
+			COALESCE(title_ev.text_value, 'Untitled') AS title,
+			to_char(e.updated_time, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+		FROM contful_entries e
+		JOIN contful_schemas cs ON cs.id = e.schema_id
+		LEFT JOIN LATERAL (
+			SELECT ev.text_value FROM contful_entry_values ev
+			JOIN contful_fields f ON f.id = ev.field_id
+			WHERE ev.entry_id = e.id AND f.schema_id = e.schema_id
+			AND f.name IN ('title', 'name') AND f.field_type = 'text'
+			AND ev.text_value IS NOT NULL AND ev.text_value != ''
+			ORDER BY CASE f.name WHEN 'title' THEN 1 WHEN 'name' THEN 2 END
+			LIMIT 1
+		) title_ev ON true
+		WHERE e.schema_id IN ? AND e.site_id = ? AND e.deleted_time IS NULL AND %s
+		ORDER BY e.updated_time DESC
+		LIMIT ? OFFSET ?
+	`, searchCondition)
+
+	offset := (page - 1) * pageSize
+
+	var rows []optionRow
+	if search != "" {
+		if err := r.db.WithContext(ctx).Raw(dataSQL, schemaIDs, siteID, searchPattern, pageSize, offset).Scan(&rows).Error; err != nil {
+			return nil, 0, err
+		}
+	} else {
+		if err := r.db.WithContext(ctx).Raw(dataSQL, schemaIDs, siteID, pageSize, offset).Scan(&rows).Error; err != nil {
+			return nil, 0, err
+		}
+	}
+
+	items := make([]model.EntryOptionItem, len(rows))
+	for i, row := range rows {
+		items[i] = model.EntryOptionItem{
+			ID:         row.ID,
+			SchemaID:   row.SchemaID,
+			SchemaName: row.SchemaName,
+			Title:      row.Title,
+			UpdatedAt:  row.UpdatedAt,
+		}
+	}
+
+	return items, total, nil
 }
 
 // ============ 批量操作 ============
@@ -387,4 +517,17 @@ func (r *EntryRepository) ListScheduled(ctx context.Context, siteID uuid.UUID, f
 	}
 
 	return entries, total, nil
+}
+
+// applyRelationFilter 为查询添加 relation 反向过滤条件
+// 使用 PostgreSQL JSONB @> 操作符进行包含查询
+func applyRelationFilter(query *gorm.DB, fieldName string, refID string) *gorm.DB {
+	jsonbValue := fmt.Sprintf(`{"refs":[{"id":"%s"}]}`, refID)
+	return query.Where(`EXISTS (
+		SELECT 1 FROM contful_entry_values ev
+		JOIN contful_fields f ON f.id = ev.field_id
+		WHERE ev.entry_id = contful_entries.id
+		AND f.name = ? AND f.field_type = ?
+		AND ev.value @> ?::jsonb
+	)`, fieldName, "relation", jsonbValue)
 }
