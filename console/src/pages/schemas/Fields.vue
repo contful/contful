@@ -21,9 +21,14 @@ import {
   Popconfirm,
   Alert,
   Dialog,
+  Checkbox,
+  CheckboxGroup,
+  Radio,
+  RadioGroup,
 } from 'tdesign-vue-next'
 import {
   getContentSchema,
+  getContentSchemas,
   getFields,
   createField,
   updateField,
@@ -60,6 +65,21 @@ const formData = ref<FieldCreate>({
   validation: {},
   display: {},
 })
+
+// 关联字段 — 可选的内容模型列表
+const schemaList = ref<ContentSchema[]>([])
+
+const loadSchemaList = async () => {
+  try {
+    const res = await getContentSchemas({ page: 1, page_size: 100 })
+    if (res.code === 200) {
+      const currentSchemaId = route.params.id as string
+      schemaList.value = (res.data?.items || []).filter(s => s.id !== currentSchemaId)
+    }
+  } catch {
+    // 静默失败，不影响主流程
+  }
+}
 
 // 枚举选项输入
 const enumOptionInput = ref('')
@@ -149,6 +169,10 @@ const openCreateDialog = () => {
     validation: {},
     display: {},
   }
+  // 重置关联字段 UI 数据
+  ;(formData.value as any).relation_target_schemas = []
+  ;(formData.value as any).relation_multiple = false
+  loadSchemaList()
   dialogVisible.value = true
 }
 
@@ -165,6 +189,10 @@ const openEditDialog = (field: Field) => {
     validation: field.validation,
     display: field.display,
   }
+  // 从 config.relation 恢复关联字段 UI 数据
+  ;(formData.value as any).relation_target_schemas = field.config?.relation?.target_schemas || []
+  ;(formData.value as any).relation_multiple = field.config?.relation?.multiple ?? false
+  loadSchemaList()
   dialogVisible.value = true
 }
 
@@ -172,6 +200,16 @@ const openEditDialog = (field: Field) => {
 const submitForm = async () => {
   try {
     const contentTypeId = route.params.id as string
+    // 当字段类型为 relation 时，将 UI 数据转为 config.relation
+    if (formData.value.field_type === 'relation') {
+      const fd = formData.value as any
+      formData.value.config = {
+        relation: {
+          target_schemas: fd.relation_target_schemas || [],
+          multiple: fd.relation_multiple ?? false,
+        },
+      }
+    }
     if (isEditing.value) {
       await updateField(contentTypeId, editingId.value, formData.value as FieldUpdate)
       MessagePlugin.success(t('fields.updateSuccess'))
@@ -389,6 +427,38 @@ watch(() => route.params.id, () => {
               </Space>
             </Space>
           </div>
+        </FormItem>
+
+        <!-- 关联字段配置（仅 relation 类型） -->
+        <FormItem
+          v-if="formData.field_type === 'relation'"
+          :label="t('fields.targetSchemas')"
+        >
+          <CheckboxGroup
+            v-model="(formData as any).relation_target_schemas"
+          >
+            <Checkbox
+              v-for="s in schemaList"
+              :key="s.id"
+              :value="s.id"
+              :label="s.name"
+            />
+          </CheckboxGroup>
+          <template #help>
+            <span style="color: var(--td-text-color-secondary); font-size: 12px">
+              {{ t('fields.relationHint') }}
+            </span>
+          </template>
+        </FormItem>
+
+        <FormItem
+          v-if="formData.field_type === 'relation'"
+          :label="t('fields.multiple')"
+        >
+          <RadioGroup v-model="(formData as any).relation_multiple">
+            <Radio :value="false">{{ t('fields.singleSelect') }}</Radio>
+            <Radio :value="true">{{ t('fields.multiSelect') }}</Radio>
+          </RadioGroup>
         </FormItem>
       </Form>
 
