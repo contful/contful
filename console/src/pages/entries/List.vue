@@ -33,6 +33,7 @@ import TableToolbar from '@/components/common/TableToolbar.vue'
 import RichTextEditor from '@/components/RichTextEditor.vue'
 import JsonEditor from '@/components/JsonEditor.vue'
 import RelationInput from '@/components/RelationInput.vue'
+import RelationSummary from '@/components/RelationSummary.vue'
 import ScheduleCalendar from './ScheduleCalendar.vue'
 
 // 类型守卫：处理 unknown 类型的 error 参数
@@ -416,6 +417,8 @@ const getStatusLabel = (entry: Entry) => {
 }
 
 // 格式化字段值
+// 注意：relation 字段不走这里（值形态为 { refs: [...] }，stringify 后不可读），
+// 列表单元格改用 <RelationSummary> 渲染标题摘要；本函数继续服务其它字段类型与调用点。
 const formatFieldValue = (value: any): string => {
   if (value === null || value === undefined) return '-'
   if (typeof value === 'object') {
@@ -644,7 +647,11 @@ onMounted(() => {
                   </td>
                   <td class="id-cell">{{ entry.id }}</td>
                   <td v-for="field in selectedType.fields?.slice(0, 1)" :key="field.id">
-                    {{ formatFieldValue(entry.values?.[field.name]) }}
+                    <RelationSummary
+                      v-if="field.field_type === 'relation'"
+                      :value="entry.values?.[field.name]"
+                    />
+                    <template v-else>{{ formatFieldValue(entry.values?.[field.name]) }}</template>
                   </td>
                   <td>
                     <t-tag :theme="(getStatusTheme(entry) as any)" variant="light" size="small">
