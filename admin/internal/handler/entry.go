@@ -117,6 +117,13 @@ func (h *EntryHandler) Create(c *gin.Context) {
 	}
 
 	middleware.Created(c, entry.ToResponse())
+
+	if h.auditService != nil {
+		_ = h.auditService.LogContentFromGin(c, "entry:create", siteID, entry.ContentSchemaID, entry.ID,
+			service.WithDetails(fmt.Sprintf("schema_id=%s;status=%s;version=%d;values=%d",
+				entry.ContentSchemaID, entry.Status, entry.Version, len(entry.Values))))
+	}
+
 	EmitWebhookEvent(siteID, "content.created", entry.ToResponse(), nil)
 }
 
@@ -339,7 +346,7 @@ func (h *EntryHandler) Update(c *gin.Context) {
 	}
 
 	// 权限判定在 handler 层完成，service 只接受一个 bool 开关（见 service.UpdateOptions）
-	entry, _, err := h.entryService.Update(c.Request.Context(), siteID, userID, id, &req,
+	entry, transition, err := h.entryService.Update(c.Request.Context(), siteID, userID, id, &req,
 		h.getIntegrityService(c.Request.Context(), siteID),
 		service.UpdateOptions{AllowPublish: h.canPublish(c)})
 	if err != nil {
@@ -348,6 +355,16 @@ func (h *EntryHandler) Update(c *gin.Context) {
 	}
 
 	middleware.OK(c, entry.ToResponse())
+
+	if h.auditService != nil {
+		// action 由状态流转决定：跨 published 边界时记 entry:publish / entry:unpublish，
+		// 与专用端点同名（便于按 action 一次性审计出所有发布行为）；一次变更只记 1 条。
+		_ = h.auditService.LogContentFromGin(c, entryAuditActionForUpdate(transition), siteID,
+			entry.ContentSchemaID, entry.ID,
+			service.WithDetails(fmt.Sprintf("schema_id=%s;status=%s->%s;version=%d",
+				entry.ContentSchemaID, transition.From, transition.To, entry.Version)))
+	}
+
 	EmitWebhookEvent(siteID, "content.updated", entry.ToResponse(), nil)
 }
 
@@ -367,6 +384,14 @@ func (h *EntryHandler) Delete(c *gin.Context) {
 	}
 
 	c.Status(http.StatusNoContent)
+
+	if h.auditService != nil {
+		// EntryService.Delete 只返回 error，拿不到 schema_id：不伪造，也不为此多查一次库。
+		// 删除属破坏性操作 → warn 级别。
+		_ = h.auditService.LogFromGin(c, model.AuditLevelWarn, model.AuditTypeContent, "entry:delete",
+			service.WithAuditSiteID(siteID), service.WithResource("entry", id))
+	}
+
 	EmitWebhookEvent(siteID, "content.deleted", gin.H{"id": id.String()}, nil)
 }
 
@@ -394,6 +419,14 @@ func (h *EntryHandler) Publish(c *gin.Context) {
 	}
 
 	middleware.OK(c, entry.ToResponse())
+
+	if h.auditService != nil {
+		_ = h.auditService.LogContentFromGin(c, "entry:publish", siteID, entry.ContentSchemaID, entry.ID,
+			service.WithDetails(fmt.Sprintf("schema_id=%s;version=%d;change_summary=%s",
+				entry.ContentSchemaID, entry.Version,
+				truncateForAudit(req.ChangeSummary, auditChangeSummaryMaxLen))))
+	}
+
 	EmitWebhookEvent(siteID, "content.published", entry.ToResponse(), nil)
 }
 
@@ -414,6 +447,13 @@ func (h *EntryHandler) Unpublish(c *gin.Context) {
 	}
 
 	middleware.OK(c, entry.ToResponse())
+
+	if h.auditService != nil {
+		_ = h.auditService.LogContentFromGin(c, "entry:unpublish", siteID, entry.ContentSchemaID, entry.ID,
+			service.WithDetails(fmt.Sprintf("schema_id=%s;status=published->draft;version=%d",
+				entry.ContentSchemaID, entry.Version)))
+	}
+
 	EmitWebhookEvent(siteID, "content.unpublished", entry.ToResponse(), nil)
 }
 
@@ -455,6 +495,14 @@ func (h *EntryHandler) BatchDelete(c *gin.Context) {
 	}
 
 	middleware.OK(c, result)
+
+	if h.auditService != nil {
+		// 批量操作：一次请求只记 1 条汇总日志（不记每一条，避免 N 条噪声），
+		// 且没有单一 resource_id，因此只设 resource_type。
+		_ = h.auditService.LogFromGin(c, model.AuditLevelWarn, model.AuditTypeContent, "entry:batch_delete",
+			service.WithAuditSiteID(siteID), service.WithResourceType("entry"),
+			service.WithDetails(batchAuditDetails(len(req.IDs), result)))
+	}
 }
 
 // BatchPublish 批量发布
@@ -474,6 +522,13 @@ func (h *EntryHandler) BatchPublish(c *gin.Context) {
 	}
 
 	middleware.OK(c, result)
+
+	if h.auditService != nil {
+		// 批量操作：一次请求只记 1 条汇总日志，只设 resource_type（无单一 resource_id）
+		_ = h.auditService.LogFromGin(c, model.AuditLevelInfo, model.AuditTypeContent, "entry:batch_publish",
+			service.WithAuditSiteID(siteID), service.WithResourceType("entry"),
+			service.WithDetails(batchAuditDetails(len(req.IDs), result)))
+	}
 }
 
 // BatchUnpublish 批量取消发布
@@ -493,6 +548,59 @@ func (h *EntryHandler) BatchUnpublish(c *gin.Context) {
 	}
 
 	middleware.OK(c, result)
+
+	if h.auditService != nil {
+		// 批量操作：一次请求只记 1 条汇总日志，只设 resource_type（无单一 resource_id）
+		_ = h.auditService.LogFromGin(c, model.AuditLevelInfo, model.AuditTypeContent, "entry:batch_unpublish",
+			service.WithAuditSiteID(siteID), service.WithResourceType("entry"),
+			service.WithDetails(batchAuditDetails(len(req.IDs), result)))
+	}
+}
+
+// ============ 审计辅助（R3） ============
+
+// auditChangeSummaryMaxLen 审计 details 中 change_summary 的最大长度（rune 数）。
+// 约定：details 控制在 ~200 字符内，避免审计表膨胀。
+const auditChangeSummaryMaxLen = 200
+
+// entryAuditActionForUpdate 由更新操作的状态流转结果决定审计 action。
+//
+// 跨 published 边界时沿用 entry:publish / entry:unpublish（与专用端点同名），
+// 否则为 entry:update。这样「通过 PUT 发布」与「通过 POST /publish 发布」在审计
+// 日志里是同一个 action，可按 action 一次性审计出所有发布行为。
+func entryAuditActionForUpdate(transition service.EntryStatusTransition) string {
+	if !transition.RequiresPublishPerm {
+		return "entry:update"
+	}
+	if transition.To == model.EntryStatusPublished {
+		return "entry:publish"
+	}
+	return "entry:unpublish"
+}
+
+// batchAuditDetails 组装批量操作的审计 details：只记数量，不记具体 id。
+func batchAuditDetails(requested int, result *model.BatchResponse) string {
+	success, failed := 0, 0
+	if result != nil {
+		success = result.SuccessCount
+		failed = result.FailedCount
+	}
+	return fmt.Sprintf("ids=%d;success=%d;failed=%d", requested, success, failed)
+}
+
+// truncateForAudit 按 rune 截断字符串，超长时以 "..." 结尾（结果不超过 max 个 rune）。
+func truncateForAudit(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	if max <= 3 {
+		return string(runes[:max])
+	}
+	return string(runes[:max-3]) + "..."
 }
 
 // handleError 处理错误

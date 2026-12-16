@@ -45,6 +45,16 @@ func WithResource(resourceType string, resourceID uuid.UUID) LogOption {
 	}
 }
 
+// WithResourceType 仅设置资源类型，不设置资源 ID。
+//
+// 用于批量操作等「一次请求对应多个资源」的场景：没有单一 resource_id，
+// 但仍希望审计记录能标明资源类型（如 entry）。
+func WithResourceType(resourceType string) LogOption {
+	return func(a *model.AuditLog) {
+		a.ResourceType = resourceType
+	}
+}
+
 // WithDetails 设置详细信息
 func WithDetails(details string) LogOption {
 	return func(a *model.AuditLog) {
@@ -66,6 +76,15 @@ func WithUserAgent(ua string) LogOption {
 	}
 }
 
+// applyLogOptions 按传入顺序应用审计选项。
+//
+// 顺序即优先级：后应用的选项会覆盖先应用的选项（例如两个 WithDetails 只有后者生效）。
+func applyLogOptions(auditLog *model.AuditLog, opts []LogOption) {
+	for _, opt := range opts {
+		opt(auditLog)
+	}
+}
+
 // Log 记录审计日志（高层接口）
 func (s *AuditService) Log(ctx context.Context, userID uuid.UUID, level model.AuditLevel, category model.AuditType, action string, opts ...LogOption) error {
 	auditLog := &model.AuditLog{
@@ -76,9 +95,7 @@ func (s *AuditService) Log(ctx context.Context, userID uuid.UUID, level model.Au
 	}
 
 	// 应用选项
-	for _, opt := range opts {
-		opt(auditLog)
-	}
+	applyLogOptions(auditLog, opts)
 
 	// 获取签名密钥并记录
 	signingKey, err := s.configSvc.GetAuditSigningKey()
@@ -152,12 +169,60 @@ func (s *AuditService) LogToken(ctx context.Context, operatorID uuid.UUID, actio
 	return s.Log(ctx, operatorID, model.AuditLevelInfo, model.AuditTypeSystem, action, opts...)
 }
 
+// contentLogOptions 组装内容域审计的完整选项序列。
+//
+// **顺序约定：基础选项在前、调用方选项在后。** applyLogOptions 是按顺序应用、
+// 后应用的覆盖先应用的，所以调用方传入的 WithDetails(...) 会完整替换默认的
+// "schema_id=<uuid>"。调用方若自定义 details，需要自己带上 schema_id=...。
+func contentLogOptions(siteID, schemaID, entryID uuid.UUID, opts ...LogOption) []LogOption {
+	all := make([]LogOption, 0, 3+len(opts))
+	all = append(all, WithAuditSiteID(siteID))
+	all = append(all, WithResource("entry", entryID))
+	all = append(all, WithDetails("schema_id="+schemaID.String()))
+	all = append(all, opts...)
+	return all
+}
+
 // LogContent 记录内容管理相关审计日志
 func (s *AuditService) LogContent(ctx context.Context, operatorID uuid.UUID, action string, siteID uuid.UUID, schemaID uuid.UUID, entryID uuid.UUID, opts ...LogOption) error {
-	opts = append(opts, WithAuditSiteID(siteID))
-	opts = append(opts, WithResource("entry", entryID))
-	opts = append(opts, WithDetails("schema_id="+schemaID.String()))
-	return s.Log(ctx, operatorID, model.AuditLevelInfo, model.AuditTypeContent, action, opts...)
+	return s.Log(ctx, operatorID, model.AuditLevelInfo, model.AuditTypeContent, action,
+		contentLogOptions(siteID, schemaID, entryID, opts...)...)
+}
+
+// LogContentFromGin 从 Gin 上下文记录内容域审计日志（自动带 user / IP / UA）。
+//
+// 与 LogFromGin 对称，额外解决 LogContent 需要 uuid.UUID（值）而 gin 上下文里
+// 取到的是可选值的问题。上下文中取不到操作人时跳过写入并返回 nil
+// （审计失败/缺失不影响主流程）。
+func (s *AuditService) LogContentFromGin(c *gin.Context, action string, siteID, schemaID, entryID uuid.UUID, opts ...LogOption) error {
+	userID, ok := ginOperatorID(c)
+	if !ok {
+		return nil
+	}
+
+	// 自动提取 IP 和 User-Agent
+	opts = append(opts, WithIPAddress(c.ClientIP()), WithUserAgent(c.GetHeader("User-Agent")))
+
+	return s.LogContent(c.Request.Context(), userID, action, siteID, schemaID, entryID, opts...)
+}
+
+// ginOperatorID 从 Gin 上下文取出操作人 ID（中间件存入 key="user"，类型 uuid.UUID）。
+//
+// 取不到或类型不符时记录 warn 日志并返回 false，调用方应跳过审计写入。
+func ginOperatorID(c *gin.Context) (uuid.UUID, bool) {
+	userIDVal, exists := c.Get("user")
+	if !exists {
+		log.Warn().Msg("user_id not found in gin context, skipping audit log")
+		return uuid.Nil, false
+	}
+
+	userID, ok := userIDVal.(uuid.UUID)
+	if !ok {
+		log.Warn().Msg("invalid user_id type in gin context, skipping audit log")
+		return uuid.Nil, false
+	}
+
+	return userID, true
 }
 
 // LogError 记录错误审计日志
