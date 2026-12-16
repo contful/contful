@@ -26,7 +26,9 @@ type EntryCreate struct {
 // EntryUpdate 更新条目请求
 type EntryUpdate struct {
 	Locale         *string                `json:"locale" binding:"omitempty,max=20"`
-	Status         *EntryStatus           `json:"status"`
+	// Status 非法值由 binding 的 oneof 拦在 handler 层（400），
+	// 避免任意字符串落到 PG 的 entry_status 枚举上变成 500。
+	Status         *EntryStatus           `json:"status" binding:"omitempty,oneof=draft published archived"`
 	Values         map[string]interface{} `json:"values"`
 	SEOTitle       *string                `json:"seo_title" binding:"omitempty,max=255"`
 	SEODescription *string                `json:"seo_description" binding:"omitempty,max=5000"`

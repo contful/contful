@@ -220,7 +220,7 @@ func runServer() {
 	userHandler := handler.NewUserHandler(userService, auditService)
 	siteHandler := handler.NewSiteHandler(siteService, auditService)
 	schemaHandler := handler.NewSchemaHandler(schemaService)
-	entryHandler := handler.NewEntryHandler(entryService, configService)
+	entryHandler := handler.NewEntryHandler(entryService, configService, rbacService, auditService)
 	scheduleHandler := handler.NewScheduleHandler(scheduleService)
 	assetHandler := handler.NewAssetHandler(assetService)
 	tokenHandler := handler.NewAPITokenHandler(tokenService, auditService)

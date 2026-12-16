@@ -166,32 +166,64 @@ func (s *EntryService) List(ctx context.Context, siteID uuid.UUID, filter *model
 }
 
 // Update 更新条目
-func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uuid.UUID, id uuid.UUID, req *model.EntryUpdate, integritySvc *IntegrityService) (*model.Entry, error) {
+//
+// 关于 status（Issue #115 / R4）：
+// 状态流转不在服务层绕过权限直写，而是先经 ResolveEntryStatusTransition 解析，
+// 跨 published 边界时要求 opts.AllowPublish（= 调用方具备 entry:publish），
+// 并补齐与 Publish / Unpublish 完全等价的副作用（见 applyPublishState / applyUnpublishState）。
+// 返回的 EntryStatusTransition 供 handler 决定审计 action（entry:update / entry:publish / entry:unpublish）。
+func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uuid.UUID, id uuid.UUID, req *model.EntryUpdate, integritySvc *IntegrityService, opts UpdateOptions) (*model.Entry, EntryStatusTransition, error) {
 	entry, err := s.entryRepo.GetByIDWithValues(ctx, id)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrEntryNotFound
+			return nil, EntryStatusTransition{}, ErrEntryNotFound
 		}
-		return nil, err
+		return nil, EntryStatusTransition{}, err
 	}
+
+	// 未发生状态流转时的默认返回值（未传 status 即保持原状态）
+	transition := EntryStatusTransition{From: entry.Status, To: entry.Status}
 
 	// 验证站点权限
 	if entry.SiteID != siteID {
-		return nil, ErrEntryNotFound
+		return nil, transition, ErrEntryNotFound
 	}
 
 	// 获取内容模型
 	contentSchema, err := s.contentSchemaRepo.GetByIDWithFields(ctx, entry.ContentSchemaID)
 	if err != nil {
-		return nil, err
+		return nil, transition, err
 	}
 
 	// 更新基础字段
 	if req.Locale != nil {
 		entry.Locale = *req.Locale
 	}
+	// 状态流转：校验必须早于事务（非法请求不开事务、不会删 entry_values）
 	if req.Status != nil {
-		entry.Status = *req.Status
+		tr, err := ResolveEntryStatusTransition(entry.Status, *req.Status)
+		if err != nil {
+			return nil, transition, err // ErrInvalidEntryStatus → 400
+		}
+		if tr.RequiresPublishPerm && !opts.AllowPublish {
+			return nil, transition, ErrEntryStatusForbidden // → 403
+		}
+		if tr.Changed {
+			now := time.Now()
+			switch {
+			case tr.To == model.EntryStatusPublished:
+				// 进入已发布态：与 POST /:id/publish 完全等价（version++、published_*、version_history）
+				applyPublishState(entry, userID, req.ChangeSummary, now)
+			case tr.From == model.EntryStatusPublished:
+				// 离开已发布态：先按取消发布语义清空 published_*，再按需覆盖为 archived
+				applyUnpublishState(entry)
+				entry.Status = tr.To
+			default:
+				// draft <-> archived 内部态切换：只改 status
+				entry.Status = tr.To
+			}
+		}
+		transition = tr
 	}
 	if req.SEOTitle != nil {
 		entry.SEOTitle = *req.SEOTitle
@@ -251,10 +283,10 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 	})
 
 	if err != nil {
-		return nil, err
+		return nil, transition, err
 	}
 
-	return entry, nil
+	return entry, transition, nil
 }
 
 // checkEntryReferences 检查条目是否被其他条目的 relation 字段引用
@@ -311,20 +343,9 @@ func (s *EntryService) Publish(ctx context.Context, siteID uuid.UUID, userID *uu
 	}
 	entry.ContentSchema = contentSchema
 
-	// 更新版本历史
-	now := time.Now()
-	historyEntry := map[string]interface{}{
-		"version":        entry.Version,
-		"created_time":     now.Format(time.RFC3339),
-		"change_summary": req.ChangeSummary,
-	}
-	entry.VersionHistory = append(entry.VersionHistory, historyEntry)
-
-	// 更新发布状态
-	entry.Status = model.EntryStatusPublished
-	entry.Version++
-	entry.PublishedTime = &now
-	entry.PublishedBy = userID
+	// 发布语义：写 version_history / status / version++ / published_time / published_by
+	// 与 PUT /content/entries/:id 带 status=published 共用同一实现
+	applyPublishState(entry, userID, req.ChangeSummary, time.Now())
 
 	if err := s.entryRepo.Update(ctx, entry); err != nil {
 		return nil, err
@@ -343,6 +364,48 @@ func (s *EntryService) Publish(ctx context.Context, siteID uuid.UUID, userID *uu
 	return entry, nil
 }
 
+// ============ 发布状态副作用（唯一实现，三处共用） ============
+
+// applyPublishState 发布语义：Publish 与 Update(status=published) 共用。
+//
+// 副作用与 POST /content/entries/:id/publish 完全等价：
+//   - version_history 追加一条（version 记录发布前的版本号，key 名为既有约定 created_time）
+//   - status = published
+//   - version++（每次发布递增）
+//   - published_time = now
+//   - published_by = userID
+//
+// 注意：version_history 的 key 名 created_time 是既有落库格式，不要改名，
+// 否则会破坏历史 version_history 的读取一致性（model.EntryResponse.ToResponse 按名解析）。
+func applyPublishState(entry *model.Entry, userID *uuid.UUID, changeSummary string, now time.Time) {
+	if entry == nil {
+		return
+	}
+	entry.VersionHistory = append(entry.VersionHistory, map[string]interface{}{
+		"version":        entry.Version,
+		"created_time":   now.Format(time.RFC3339),
+		"change_summary": changeSummary,
+	})
+	entry.Status = model.EntryStatusPublished
+	entry.Version++
+	publishedAt := now
+	entry.PublishedTime = &publishedAt
+	entry.PublishedBy = userID
+}
+
+// applyUnpublishState 取消发布语义：Unpublish 与 Update(published → 非 published) 共用。
+//
+// 清空 status / published_time / published_by，回到 draft。
+// 调用方（Update）可在其后把 status 覆盖为 archived，此时 published_* 已被清空。
+func applyUnpublishState(entry *model.Entry) {
+	if entry == nil {
+		return
+	}
+	entry.Status = model.EntryStatusDraft
+	entry.PublishedTime = nil
+	entry.PublishedBy = nil
+}
+
 // Unpublish 取消发布
 func (s *EntryService) Unpublish(ctx context.Context, siteID uuid.UUID, id uuid.UUID) (*model.Entry, error) {
 	entry, err := s.entryRepo.GetByID(ctx, id)
@@ -358,9 +421,8 @@ func (s *EntryService) Unpublish(ctx context.Context, siteID uuid.UUID, id uuid.
 		return nil, ErrEntryNotFound
 	}
 
-	entry.Status = model.EntryStatusDraft
-	entry.PublishedTime = nil
-	entry.PublishedBy = nil
+	// 取消发布语义（与 PUT status=draft 共用同一实现）
+	applyUnpublishState(entry)
 
 	if err := s.entryRepo.Update(ctx, entry); err != nil {
 		return nil, err

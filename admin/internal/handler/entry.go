@@ -19,13 +19,49 @@ import (
 
 // EntryHandler 条目处理器
 type EntryHandler struct {
-	entryService   *service.EntryService
+	entryService  *service.EntryService
 	configService *service.ConfigService
+	rbacService   *service.RBACService  // R4：PUT 时的 entry:publish 判定
+	auditService  *service.AuditService // R3：内容域审计
 }
 
 // NewEntryHandler 新建处理器
-func NewEntryHandler(entryService *service.EntryService, configService *service.ConfigService) *EntryHandler {
-	return &EntryHandler{entryService: entryService, configService: configService}
+//
+// rbacService 用于判断调用方是否具备 entry:publish（决定 PUT 能否跨越 published 边界）；
+// auditService 用于写内容域审计日志。两者都允许为 nil（未注入时 rbac 走 fail-closed，
+// audit 跳过写入），见 canPublish 与各审计调用点的 nil 判断。
+func NewEntryHandler(
+	entryService *service.EntryService,
+	configService *service.ConfigService,
+	rbacService *service.RBACService,
+	auditService *service.AuditService,
+) *EntryHandler {
+	return &EntryHandler{
+		entryService:  entryService,
+		configService: configService,
+		rbacService:   rbacService,
+		auditService:  auditService,
+	}
+}
+
+// canPublish 调用方是否具备 entry:publish 权限。
+//
+// 语义与 middleware.RequirePermission 完全一致（超管直接放行 +
+// HasPermission(ctx, userID, isSuperAdmin, perm)），否则超管会被自己的 403 挡住。
+// fail-closed：未注入 rbacService、或拿不到 claims 时一律返回 false。
+func (h *EntryHandler) canPublish(c *gin.Context) bool {
+	if h.rbacService == nil {
+		return false
+	}
+	claims, ok := middleware.GetClaims(c)
+	if !ok || claims == nil {
+		return false
+	}
+	if claims.IsSuperAdmin {
+		return true
+	}
+	allowed, err := h.rbacService.HasPermission(c.Request.Context(), claims.UserID, claims.IsSuperAdmin, "entry:publish")
+	return err == nil && allowed
 }
 
 // getIntegrityService 获取站点的签名服务
@@ -302,7 +338,10 @@ func (h *EntryHandler) Update(c *gin.Context) {
 		return
 	}
 
-	entry, err := h.entryService.Update(c.Request.Context(), siteID, userID, id, &req, h.getIntegrityService(c.Request.Context(), siteID))
+	// 权限判定在 handler 层完成，service 只接受一个 bool 开关（见 service.UpdateOptions）
+	entry, _, err := h.entryService.Update(c.Request.Context(), siteID, userID, id, &req,
+		h.getIntegrityService(c.Request.Context(), siteID),
+		service.UpdateOptions{AllowPublish: h.canPublish(c)})
 	if err != nil {
 		h.handleError(c, err)
 		return
@@ -463,6 +502,10 @@ func (h *EntryHandler) handleError(c *gin.Context, err error) {
 		middleware.NotFound(c, "entry not found")
 	case errors.Is(err, service.ErrContentSchemaNotFound):
 		middleware.BadRequest(c, "content type not found")
+	case errors.Is(err, service.ErrInvalidEntryStatus):
+		middleware.BadRequest(c, "invalid status: must be one of draft|published|archived")
+	case errors.Is(err, service.ErrEntryStatusForbidden):
+		middleware.Forbidden(c, "permission denied: entry:publish")
 	case errors.Is(err, service.ErrEntryReferenced):
 		var refErr *service.ReferencedError
 		if errors.As(err, &refErr) {
