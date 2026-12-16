@@ -3,7 +3,7 @@
 
 module github.com/contful/contful/admin
 
-go 1.26.10
+go 1.27.5
 
 require (
 	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.2

@@ -13,8 +13,8 @@
 # =============================================================================
 
 # ---- Stage 1: Go Admin API 编译 ----
-# golang:1.26.10-alpine 基于 Alpine 3.23。升级 Go 版本时同步更新 golang 镜像 tag。
-FROM golang:1.26.10-alpine AS go-builder
+# golang:1.27-alpine 基于 Alpine 3.23。升级 Go 版本时同步更新 golang 镜像 tag。
+FROM golang:1.27-alpine AS go-builder
 
 ARG DB_TYPE=postgresql
 ARG TARGETOS=linux
