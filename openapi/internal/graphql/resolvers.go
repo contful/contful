@@ -164,9 +164,13 @@ func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field
 	}
 
 	// 从 Values 中提取 slug（如果存在 slug 字段）
+	// 落库格式（admin 写入）：纯字符串被包成 {"value": "..."}，对象原样存 JSON；
+	// 旧格式为 {"text": "..."}，这里保留兼容分支。
 	for _, v := range entry.Values {
 		if v.Field.Name == "slug" {
-			if s, ok := v.Value["text"].(string); ok {
+			if s, ok := v.Value["value"].(string); ok {
+				result["_slug"] = s
+			} else if s, ok := v.Value["text"].(string); ok {
 				result["_slug"] = s
 			}
 			break

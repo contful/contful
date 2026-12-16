@@ -27,14 +27,13 @@ type ContentSchema struct {
 	Name        string      `gorm:"size:200;not null"`
 	Slug        string      `gorm:"size:200;not null;index"`
 	Description string      `gorm:"type:text"`
-	Status      string      `gorm:"type:content_schema_status;not null;default:'draft'"`
 	CreatedTime time.Time   `gorm:"column:created_time;autoCreateTime"`
 	UpdatedTime time.Time   `gorm:"column:updated_time;autoUpdateTime"`
 	DeletedTime *time.Time  `gorm:"column:deleted_time;type:timestamptz"`
 }
 
 func (ContentSchema) TableName() string {
-	return "schemas"
+	return "contful_schemas"
 }
 
 // FindBySlug 通过站点 ID 和 slug 查找内容模型

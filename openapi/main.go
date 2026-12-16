@@ -189,7 +189,7 @@ func main() {
 			ConfigValue string `json:"config_value"`
 		}
 		if err := db.WithContext(c.Request.Context()).
-			Table("system_config").
+			Table("contful_system_config").
 			Where("is_public = ?", true).
 			Select("config_key, config_value").
 			Find(&configs).Error; err != nil {
@@ -218,7 +218,7 @@ func main() {
 
 		var configValue string
 		err := db.WithContext(c.Request.Context()).
-			Table("system_config").
+			Table("contful_system_config").
 			Where("config_key = ?", key).
 			Select("config_value").
 			Scan(&configValue).Error

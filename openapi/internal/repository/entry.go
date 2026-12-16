@@ -30,7 +30,7 @@ type Field struct {
 }
 
 func (Field) TableName() string {
-	return "fields"
+	return "contful_fields"
 }
 
 // JSONBValue JSONB 值类型（可序列化任意 JSON）
@@ -71,7 +71,7 @@ type EntryValue struct {
 }
 
 func (EntryValue) TableName() string {
-	return "entry_values"
+	return "contful_entry_values"
 }
 
 // Entry 内容条目
@@ -93,7 +93,7 @@ type Entry struct {
 }
 
 func (Entry) TableName() string {
-	return "entries"
+	return "contful_entries"
 }
 
 // EntryListFilter 查询条件
@@ -214,18 +214,18 @@ func (r *EntryRepository) List(ctx context.Context, siteID, contentTypeID uuid.U
 
 // FindBySlug 按 slug 值查找条目（从 Values 中读取 slug 字段）
 func (r *EntryRepository) FindBySlug(ctx context.Context, siteID, contentTypeID uuid.UUID, slug string) (*Entry, error) {
-	// 通过 entry_values 表联查，找到 slug 字段值为 slug 的 entry
+	// 通过 contful_entry_values 表联查，找到 slug 字段值为 slug 的 entry
 	var entryID uuid.UUID
 	err := r.db.WithContext(ctx).
-		Table("entry_values ev").
+		Table("contful_entry_values ev").
 		Select("ev.entry_id").
-		Joins("JOIN fields f ON f.id = ev.field_id").
-		Joins("JOIN entries e ON e.id = ev.entry_id").
+		Joins("JOIN contful_fields f ON f.id = ev.field_id").
+		Joins("JOIN contful_entries e ON e.id = ev.entry_id").
 		Where("e.site_id = ?", siteID).
 		Where("e.schema_id = ?", contentTypeID).
 		Where("e.deleted_time IS NULL").
 		Where("f.name = ?", "slug").
-		Where("ev.value->>'text' = ?", slug).
+		Where("(ev.text_value = ? OR ev.value->>'value' = ?)", slug, slug).
 		First(&entryID).Error
 	if err != nil {
 		return nil, err
