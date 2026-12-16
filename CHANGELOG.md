@@ -32,7 +32,7 @@
 ### Docs
 
 - CHANGELOG 补齐 v1.5.9 → v1.6.9
-- `releases/` 补齐 1.6.8 / 1.6.9 目录
+- 发布归档（SQL 脚本与安装指南）由工作空间的 releases/ 目录维护，不随本仓库提交
 
 ## [1.6.9] - 2026-12-16
 
@@ -167,5 +167,5 @@
 ## 未单独发版的版本号
 
 - 1.5.8 / 1.6.2 / 1.6.4：缺号，未单独发版（无对应 git tag 与发布物）→ 不臆造条目
-- 1.4.0：未单独发版（无对应 git tag 与发布物），Webhook 相关 DDL 见 `releases/1.6.7/upgrade_v1.4.0_webhook.sql`
-- 1.6.1 之前的部分版本号仅有 CHANGELOG 记录、无独立 git tag，发布说明以本文件与 `releases/` 目录归档为准
+- 1.4.0：未单独发版（无对应 git tag 与发布物），Webhook 相关 DDL 见 `db/upgrade_v1.4.0_webhook.sql`
+- 1.6.1 之前的部分版本号仅有 CHANGELOG 记录、无独立 git tag，发布说明以本文件为准
