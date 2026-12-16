@@ -209,6 +209,32 @@ func TestResolveEntryStatusTransitionInvalid(t *testing.T) {
 	}
 }
 
+// TestEntryStatusReasonConstants 锁定 Reason 的字面值。
+//
+// 上面两张表用的是常量本身（同值比较），若有人把 publish / unpublish 的取值互换，
+// 表格测试依然会通过；这里对 §2.2 文档里写死的 "no-op / publish / unpublish / internal"
+// 再做一次字面断言，作为常量值互换/误改的守卫。
+func TestEntryStatusReasonConstants(t *testing.T) {
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{name: "no-op", got: EntryStatusReasonNoop, want: "no-op"},
+		{name: "publish", got: EntryStatusReasonPublish, want: "publish"},
+		{name: "unpublish", got: EntryStatusReasonUnpublish, want: "unpublish"},
+		{name: "internal", got: EntryStatusReasonInternal, want: "internal"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.got != tt.want {
+				t.Errorf("reason constant = %q, want %q", tt.got, tt.want)
+			}
+		})
+	}
+}
+
 // TestIsValidEntryStatus 枚举白名单：只有 draft / published / archived 三个值合法。
 func TestIsValidEntryStatus(t *testing.T) {
 	tests := []struct {
