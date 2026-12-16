@@ -227,19 +227,59 @@ func (r *EntryRepository) CountByContentSchema(ctx context.Context, contentTypeI
 	return count, err
 }
 
+// entryOptionRow options 查询行（GetEntryOptions / GetEntryOptionsByIDs 共用的 Raw 扫描目标）
+type entryOptionRow struct {
+	ID         uuid.UUID
+	SchemaID   uuid.UUID
+	SchemaName string
+	Title      string
+	UpdatedAt  string
+}
+
+// entryOptionTitleJoinSQL options 查询的标题查找片段：
+// 同一 entry 内取 title 优先、name 兜底的第一个非空 text 值（无值时由外层 COALESCE 兜底）
+const entryOptionTitleJoinSQL = `
+	LEFT JOIN LATERAL (
+		SELECT ev.text_value FROM contful_entry_values ev
+		JOIN contful_fields f ON f.id = ev.field_id
+		WHERE ev.entry_id = e.id AND f.schema_id = e.schema_id
+		AND f.name IN ('title', 'name') AND f.field_type = 'text'
+		AND ev.text_value IS NOT NULL AND ev.text_value != ''
+		ORDER BY CASE f.name WHEN 'title' THEN 1 WHEN 'name' THEN 2 END
+		LIMIT 1
+	) title_ev ON true`
+
+// entryOptionFromSQL options 查询的公共 FROM 片段（entries + schema + 标题 LATERAL）
+const entryOptionFromSQL = `
+	FROM contful_entries e
+	JOIN contful_schemas cs ON cs.id = e.schema_id` + entryOptionTitleJoinSQL
+
+// entryOptionSelectSQL options 查询的公共 SELECT 片段（title 取 title 优先、name 兜底）
+const entryOptionSelectSQL = `
+	SELECT e.id, e.schema_id, cs.name AS schema_name,
+		COALESCE(title_ev.text_value, 'Untitled') AS title,
+		to_char(e.updated_time, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at` + entryOptionFromSQL
+
+// entryOptionItemsFromRows 将查询行映射为接口返回项
+func entryOptionItemsFromRows(rows []entryOptionRow) []model.EntryOptionItem {
+	items := make([]model.EntryOptionItem, len(rows))
+	for i, row := range rows {
+		items[i] = model.EntryOptionItem{
+			ID:         row.ID,
+			SchemaID:   row.SchemaID,
+			SchemaName: row.SchemaName,
+			Title:      row.Title,
+			UpdatedAt:  row.UpdatedAt,
+		}
+	}
+	return items
+}
+
 // GetEntryOptions 获取关联字段可选条目列表
 // 查询指定 schema 下 title 匹配 search 的 entries，按 updated_time DESC 排序
 func (r *EntryRepository) GetEntryOptions(ctx context.Context, siteID uuid.UUID, schemaIDs []uuid.UUID, search string, page, pageSize int) ([]model.EntryOptionItem, int64, error) {
 	if len(schemaIDs) == 0 {
 		return []model.EntryOptionItem{}, 0, nil
-	}
-
-	type optionRow struct {
-		ID         uuid.UUID
-		SchemaID   uuid.UUID
-		SchemaName string
-		Title      string
-		UpdatedAt  string
 	}
 
 	// 构建搜索条件
@@ -252,18 +292,7 @@ func (r *EntryRepository) GetEntryOptions(ctx context.Context, siteID uuid.UUID,
 
 	// count query
 	var total int64
-	countSQL := fmt.Sprintf(`
-		SELECT COUNT(*) FROM contful_entries e
-		JOIN contful_schemas cs ON cs.id = e.schema_id
-		LEFT JOIN LATERAL (
-			SELECT ev.text_value FROM contful_entry_values ev
-			JOIN contful_fields f ON f.id = ev.field_id
-			WHERE ev.entry_id = e.id AND f.schema_id = e.schema_id
-			AND f.name IN ('title', 'name') AND f.field_type = 'text'
-			AND ev.text_value IS NOT NULL AND ev.text_value != ''
-			ORDER BY CASE f.name WHEN 'title' THEN 1 WHEN 'name' THEN 2 END
-			LIMIT 1
-		) title_ev ON true
+	countSQL := "SELECT COUNT(*) " + entryOptionFromSQL + fmt.Sprintf(`
 		WHERE e.schema_id IN ? AND e.site_id = ? AND e.deleted_time IS NULL AND %s
 	`, searchCondition)
 
@@ -278,21 +307,7 @@ func (r *EntryRepository) GetEntryOptions(ctx context.Context, siteID uuid.UUID,
 	}
 
 	// data query
-	dataSQL := fmt.Sprintf(`
-		SELECT e.id, e.schema_id, cs.name AS schema_name,
-			COALESCE(title_ev.text_value, 'Untitled') AS title,
-			to_char(e.updated_time, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
-		FROM contful_entries e
-		JOIN contful_schemas cs ON cs.id = e.schema_id
-		LEFT JOIN LATERAL (
-			SELECT ev.text_value FROM contful_entry_values ev
-			JOIN contful_fields f ON f.id = ev.field_id
-			WHERE ev.entry_id = e.id AND f.schema_id = e.schema_id
-			AND f.name IN ('title', 'name') AND f.field_type = 'text'
-			AND ev.text_value IS NOT NULL AND ev.text_value != ''
-			ORDER BY CASE f.name WHEN 'title' THEN 1 WHEN 'name' THEN 2 END
-			LIMIT 1
-		) title_ev ON true
+	dataSQL := entryOptionSelectSQL + fmt.Sprintf(`
 		WHERE e.schema_id IN ? AND e.site_id = ? AND e.deleted_time IS NULL AND %s
 		ORDER BY e.updated_time DESC
 		LIMIT ? OFFSET ?
@@ -300,7 +315,7 @@ func (r *EntryRepository) GetEntryOptions(ctx context.Context, siteID uuid.UUID,
 
 	offset := (page - 1) * pageSize
 
-	var rows []optionRow
+	var rows []entryOptionRow
 	if search != "" {
 		if err := r.db.WithContext(ctx).Raw(dataSQL, schemaIDs, siteID, searchPattern, pageSize, offset).Scan(&rows).Error; err != nil {
 			return nil, 0, err
@@ -311,18 +326,27 @@ func (r *EntryRepository) GetEntryOptions(ctx context.Context, siteID uuid.UUID,
 		}
 	}
 
-	items := make([]model.EntryOptionItem, len(rows))
-	for i, row := range rows {
-		items[i] = model.EntryOptionItem{
-			ID:         row.ID,
-			SchemaID:   row.SchemaID,
-			SchemaName: row.SchemaName,
-			Title:      row.Title,
-			UpdatedAt:  row.UpdatedAt,
-		}
+	return entryOptionItemsFromRows(rows), total, nil
+}
+
+// GetEntryOptionsByIDs 按条目 ID 批量回查（用于前端 relation 标签回填）
+// 跨 schema 一次回查：不做 schema 过滤，但强制站点隔离与软删过滤；
+// 不存在的 id 不报错、不返回。
+func (r *EntryRepository) GetEntryOptionsByIDs(ctx context.Context, siteID uuid.UUID, ids []uuid.UUID) ([]model.EntryOptionItem, error) {
+	if len(ids) == 0 {
+		return []model.EntryOptionItem{}, nil
 	}
 
-	return items, total, nil
+	dataSQL := entryOptionSelectSQL + `
+		WHERE e.id IN ? AND e.site_id = ? AND e.deleted_time IS NULL
+		ORDER BY e.updated_time DESC`
+
+	var rows []entryOptionRow
+	if err := r.db.WithContext(ctx).Raw(dataSQL, ids, siteID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	return entryOptionItemsFromRows(rows), nil
 }
 
 // ============ 批量操作 ============

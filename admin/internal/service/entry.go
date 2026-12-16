@@ -745,6 +745,22 @@ func (s *EntryService) GetOptions(ctx context.Context, siteID uuid.UUID, schemaI
 	}, nil
 }
 
+// GetOptionsByIDs 按条目 ID 批量回查（options 的 ids 模式，供 relation 标签回填）
+// 忽略 search 与分页：total = 实际命中条数，page 固定 1，page_size = 命中条数
+func (s *EntryService) GetOptionsByIDs(ctx context.Context, siteID uuid.UUID, ids []uuid.UUID) (*model.EntryOptionsResponse, error) {
+	items, err := s.entryRepo.GetEntryOptionsByIDs(ctx, siteID, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	return &model.EntryOptionsResponse{
+		Items:    items,
+		Total:    int64(len(items)),
+		Page:     1,
+		PageSize: len(items),
+	}, nil
+}
+
 // PopulateRelations 展开 relation 字段引用，获取被引用条目的基本信息
 // 返回 map[entryID]map[fieldName]resolvedEntries
 func (s *EntryService) PopulateRelations(ctx context.Context, entries []*model.Entry, populateFields []string) (map[string]map[string]interface{}, error) {

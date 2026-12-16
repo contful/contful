@@ -5,6 +5,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -185,9 +186,64 @@ func (h *EntryHandler) List(c *gin.Context) {
 	})
 }
 
+// maxOptionIDs ids 模式单次回查上限（与前端 MAX_IDS_PER_REQUEST 对齐）
+const maxOptionIDs = 100
+
+// parseOptionIDs 解析 ids= 参数（逗号分隔的 entry UUID）
+// 规则：空段忽略、重复去重、非法 UUID 报错、解析后为空报错、超过 maxOptionIDs 报错（不静默截断）。
+// 纯函数，不依赖 DB / gin.Context，便于单测。
+func parseOptionIDs(raw string) ([]uuid.UUID, error) {
+	parts := strings.Split(raw, ",")
+	ids := make([]uuid.UUID, 0, len(parts))
+	seen := make(map[uuid.UUID]struct{}, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		id, err := uuid.Parse(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ids: %s", p)
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("ids is empty")
+	}
+	if len(ids) > maxOptionIDs {
+		return nil, fmt.Errorf("too many ids (max %d)", maxOptionIDs)
+	}
+	return ids, nil
+}
+
 // GetOptions 获取关联字段可选条目列表
+// 两种模式：
+//   - ids 模式：ids=<uuid[,uuid]>，按条目 ID 批量回查（relation 标签回填），忽略 search 与分页，schema_id 可省略
+//   - 搜索模式：schema_id=<id[,id]>&search=&page=&page_size=（v1.6.9 行为，未改动）
 func (h *EntryHandler) GetOptions(c *gin.Context) {
 	siteID := middleware.GetSiteID(c)
+
+	// ids 模式：出现 ids 参数即进入回查模式（空串同样进入，由 parseOptionIDs 报 "ids is empty"）
+	if raw, hasIDs := c.GetQuery("ids"); hasIDs {
+		ids, err := parseOptionIDs(raw)
+		if err != nil {
+			middleware.BadRequest(c, err.Error())
+			return
+		}
+		resp, err := h.entryService.GetOptionsByIDs(c.Request.Context(), siteID, ids)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		middleware.OK(c, resp)
+		return
+	}
+
+	// ---- 以下为搜索模式（v1.6.9 逻辑，保持不变） ----
 
 	// 解析 schema_id（逗号分隔，可多值）
 	schemaIDStr := c.Query("schema_id")
