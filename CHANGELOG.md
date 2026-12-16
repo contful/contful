@@ -5,6 +5,16 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.6.11] - 2026-12-16
+
+### Fixed
+
+- openapi 服务 repository 表名缺 `contful_` 前缀修复（11 处）— 修复整个 openapi 服务不可用（#114）
+- 条目状态变更增加校验与发布权限收敛：`PUT` 改 status 需 `entry:publish` 并补齐发布副作用（#115）
+- 条目 create/update/publish/unpublish/delete 接入审计日志（#115）
+- openapi bySlug 谓词修复（旧落库格式 `value->>'text'` → `text_value` / `value->>'value'`）
+- 删除 openapi ContentSchema 幻影字段 Status
+
 ## [1.6.10] - 2026-12-16
 
 ### Added
