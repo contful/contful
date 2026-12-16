@@ -90,7 +90,8 @@
     "contentSchemas": "Content Schemas",
     "auditLogs": "Audit Logs",
     "systemConfig": "System Settings",
-    "license": "License Info"
+    "license": "License Info",
+    "webhooks": "Вебхуки"
   },
   "auth": {
     "login": "Login",
@@ -256,7 +257,15 @@
     "displayNameRequired": "Please enter display name",
     "typeRequired": "Please select field type",
     "pageTitle": "Page Title",
-    "collectionOrSingle": "Collection / Single"
+    "collectionOrSingle": "Collection / Single",
+    "targetSchemas": "Целевые схемы контента",
+    "multiple": "Множественный выбор",
+    "singleSelect": "Одиночный выбор",
+    "multiSelect": "Множественный выбор",
+    "searchEntries": "Поиск записей...",
+    "noMatch": "Совпадений не найдено",
+    "selectedEntries": "Выбранные записи",
+    "relationHint": "Выберите записи для связи"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -278,6 +287,7 @@
     "subtitle": "Manage and publish your content entries",
     "entries": "Content Entries",
     "createEntry": "Create Entry",
+    "editEntry": "Редактировать запись",
     "published": "Published",
     "draft": "Draft",
     "archived": "Archived",
@@ -687,6 +697,12 @@
     "profileUser": "User",
     "profileMFA": "Two-Factor Auth",
     "profileCreatedAt": "Created At",
+    "profilePasswordExpiry": "Срок действия пароля",
+    "profilePasswordExpired": "Истёк",
+    "weappTitle": "Двухфакторная аутентификация (TOTP)",
+    "weappDesc": "Стандартный протокол TOTP, совместим со всеми популярными приложениями-аутентификаторами",
+    "weappHint": "Отсканируйте в мини-программе WeChat — быстро и безопасно",
+    "profilePasswordExpireIn": "Истекает через {days} дн.",
     "profileUpdateSuccess": "Profile updated successfully",
     "profileUpdateFailed": "Failed to update profile",
     "profileChangeAvatar": "Change Avatar",
@@ -965,6 +981,38 @@
     "setSuccess": "Schedule set successfully",
     "clearSuccess": "Schedule cleared"
   },
+  "webhook": {
+    "title": "Управление вебхуками",
+    "subtitle": "Настройте целевые URL для уведомлений о событиях; Contful отправляет HTTP-запрос при каждом изменении контента",
+    "create": "Новый вебхук",
+    "name": "Название",
+    "events": "События",
+    "status": "Статус",
+    "actions": "Действия",
+    "active": "Включён",
+    "inactive": "Отключён",
+    "test": "Проверить",
+    "deliveries": "История доставок",
+    "event": "Тип события",
+    "attempt": "Попытка",
+    "error": "Сообщение об ошибке",
+    "time": "Время",
+    "createTitle": "Новый вебхук",
+    "editTitle": "Редактировать вебхук",
+    "secret": "Секрет подписи"
+  },
+  "community": {
+    "title": "Открытое сообщество",
+    "links": "Ссылки сообщества",
+    "docs": "Официальная документация",
+    "star": "Star на GitHub",
+    "mirror": "Зеркальный сайт",
+    "issues": "Сообщить о проблеме",
+    "issuesDesc": "Отчёт об ошибке",
+    "contact": "Связаться с нами",
+    "thanks": "Особая благодарность",
+    "andMore": "и другие технологии с открытым исходным кодом..."
+  },
   "cache": {
     "clearAllTitle": "Clear All Cache",
     "clearAllBody": "This will clear ALL Contful cache globally:\n• All site content cache\n• Permission & config cache\n• User sessions (everyone will be logged out)\n• Rate limit counters\n\nThis action is irreversible. Continue?",
@@ -973,6 +1021,9 @@
   },
   "license": {
     "title": "License Info",
+    "community": "Коммьюнити-редакция Apache 2.0",
+    "subscribe": "Оформить Enterprise",
+    "upgrade": "Перейдите на Enterprise, чтобы получить коммерческую лицензию, шифрование SM (национальная криптография), отчёты аудита и другие возможности.",
     "subtitle": "View enterprise license status and details",
     "active": "Licensed",
     "expired": "Expired",

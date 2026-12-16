@@ -59,6 +59,17 @@ export default [
     },
   },
 
+  // Node 脚本（scripts/ 下的 .mjs 工具，如 check-i18n.mjs）
+  {
+    files: ['scripts/**/*.{js,mjs,cjs}'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        ...globals.es2021,
+      },
+    },
+  },
+
   // TS 独立文件
   {
     files: ['**/*.{ts,mts,cts,tsx}'],

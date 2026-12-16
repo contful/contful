@@ -57,7 +57,15 @@ function detectLocale(): Locale {
 export const i18n = createI18n({
   legacy: false,
   locale: detectLocale(),
-  fallbackLocale: 'zh-CN',
+  // v1.6.10：兜底由 'zh-CN' 改为英文优先，避免非中文用户看到中文界面。
+  // 语义：任何 locale 缺 key 时先回落 en-US，仍缺再兜底 zh-CN。
+  // 显式列出 zh-CN / en-US 可省掉一次回落查找；'zh' 是 messages 中保留的别名。
+  fallbackLocale: {
+    default: ['en-US', 'zh-CN'],
+    'zh-CN': ['zh-CN'],
+    zh: ['zh-CN'],
+    'en-US': ['en-US'],
+  },
   messages: {
     'zh-CN': zhCN, 'zh': zhCN,
     'en-US': enUS,

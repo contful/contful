@@ -90,7 +90,8 @@
     "contentSchemas": "Content Schemas",
     "auditLogs": "Audit Logs",
     "systemConfig": "System Settings",
-    "license": "License Info"
+    "license": "License Info",
+    "webhooks": "Webhooks"
   },
   "auth": {
     "login": "Login",
@@ -256,7 +257,15 @@
     "displayNameRequired": "Please enter display name",
     "typeRequired": "Please select field type",
     "pageTitle": "Page Title",
-    "collectionOrSingle": "Collection / Single"
+    "collectionOrSingle": "Collection / Single",
+    "targetSchemas": "Target Content Schemas",
+    "multiple": "Multiple",
+    "singleSelect": "Single",
+    "multiSelect": "Multiple",
+    "searchEntries": "Search entries...",
+    "noMatch": "No matches found",
+    "selectedEntries": "Selected Entries",
+    "relationHint": "Choose the entries to link"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -278,6 +287,7 @@
     "subtitle": "Manage and publish your content entries",
     "entries": "Content Entries",
     "createEntry": "Create Entry",
+    "editEntry": "Edit Entry",
     "published": "Published",
     "draft": "Draft",
     "archived": "Archived",
@@ -687,6 +697,12 @@
     "profileUser": "User",
     "profileMFA": "Two-Factor Auth",
     "profileCreatedAt": "Created At",
+    "profilePasswordExpiry": "Password Expiry",
+    "profilePasswordExpired": "Expired",
+    "weappTitle": "Two-Factor Authentication (TOTP)",
+    "weappDesc": "Standard TOTP protocol; works with all common authenticator apps",
+    "weappHint": "Scan with WeChat Mini Program — fast and secure",
+    "profilePasswordExpireIn": "Expires in {days} days",
     "profileUpdateSuccess": "Profile updated successfully",
     "profileUpdateFailed": "Failed to update profile",
     "profileChangeAvatar": "Change Avatar",
@@ -965,6 +981,26 @@
     "setSuccess": "Schedule set successfully",
     "clearSuccess": "Schedule cleared"
   },
+  "webhook": {
+    "title": "Webhook Management",
+    "subtitle": "Configure target URLs for event notifications; Contful sends an HTTP request whenever content changes",
+    "create": "New Webhook",
+    "name": "Name",
+    "events": "Events",
+    "status": "Status",
+    "actions": "Actions",
+    "active": "Enabled",
+    "inactive": "Disabled",
+    "test": "Test",
+    "deliveries": "Deliveries",
+    "event": "Event Type",
+    "attempt": "Attempt",
+    "error": "Error Message",
+    "time": "Time",
+    "createTitle": "New Webhook",
+    "editTitle": "Edit Webhook",
+    "secret": "Signing Secret"
+  },
   "cache": {
     "clearAllTitle": "Clear All Cache",
     "clearAllBody": "This will clear ALL Contful cache globally:\n• All site content cache\n• Permission & config cache\n• User sessions (everyone will be logged out)\n• Rate limit counters\n\nThis action is irreversible. Continue?",
@@ -973,6 +1009,9 @@
   },
   "license": {
     "title": "License Info",
+    "community": "Apache 2.0 Community Edition",
+    "subscribe": "Subscribe to Enterprise",
+    "upgrade": "Upgrade to Enterprise for commercial licensing, SM (national crypto) encryption, audit reports and more.",
     "subtitle": "View enterprise license status and details",
     "active": "Licensed",
     "expired": "Expired",

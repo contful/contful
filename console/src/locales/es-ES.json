@@ -90,7 +90,8 @@
     "contentSchemas": "Content Schemas",
     "auditLogs": "Audit Logs",
     "systemConfig": "System Settings",
-    "license": "License Info"
+    "license": "License Info",
+    "webhooks": "Webhooks"
   },
   "auth": {
     "login": "Login",
@@ -256,7 +257,15 @@
     "displayNameRequired": "Please enter display name",
     "typeRequired": "Please select field type",
     "pageTitle": "Page Title",
-    "collectionOrSingle": "Collection / Single"
+    "collectionOrSingle": "Collection / Single",
+    "targetSchemas": "Esquemas de contenido de destino",
+    "multiple": "Múltiple",
+    "singleSelect": "Única",
+    "multiSelect": "Múltiple",
+    "searchEntries": "Buscar entradas...",
+    "noMatch": "No se encontraron coincidencias",
+    "selectedEntries": "Entradas seleccionadas",
+    "relationHint": "Elija las entradas que desea vincular"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -278,6 +287,7 @@
     "subtitle": "Manage and publish your content entries",
     "entries": "Content Entries",
     "createEntry": "Create Entry",
+    "editEntry": "Editar entrada",
     "published": "Published",
     "draft": "Draft",
     "archived": "Archived",
@@ -687,6 +697,12 @@
     "profileUser": "User",
     "profileMFA": "Two-Factor Auth",
     "profileCreatedAt": "Created At",
+    "profilePasswordExpiry": "Caducidad de la contraseña",
+    "profilePasswordExpired": "Caducada",
+    "weappTitle": "Autenticación de dos factores (TOTP)",
+    "weappDesc": "Protocolo TOTP estándar, compatible con las aplicaciones de autenticación más comunes",
+    "weappHint": "Escanee con el miniprograma de WeChat: rápido y seguro",
+    "profilePasswordExpireIn": "Caduca en {days} días",
     "profileUpdateSuccess": "Profile updated successfully",
     "profileUpdateFailed": "Failed to update profile",
     "profileChangeAvatar": "Change Avatar",
@@ -965,6 +981,38 @@
     "setSuccess": "Schedule set successfully",
     "clearSuccess": "Schedule cleared"
   },
+  "webhook": {
+    "title": "Gestión de Webhooks",
+    "subtitle": "Configure las URL de destino para las notificaciones de eventos; Contful envía una solicitud HTTP cada vez que el contenido cambia",
+    "create": "Nuevo Webhook",
+    "name": "Nombre",
+    "events": "Eventos",
+    "status": "Estado",
+    "actions": "Acciones",
+    "active": "Activado",
+    "inactive": "Desactivado",
+    "test": "Probar",
+    "deliveries": "Entregas",
+    "event": "Tipo de evento",
+    "attempt": "Intento",
+    "error": "Mensaje de error",
+    "time": "Hora",
+    "createTitle": "Nuevo Webhook",
+    "editTitle": "Editar Webhook",
+    "secret": "Secreto de firma"
+  },
+  "community": {
+    "title": "Comunidad de código abierto",
+    "links": "Enlaces de la comunidad",
+    "docs": "Documentación oficial",
+    "star": "Star en GitHub",
+    "mirror": "Sitio espejo",
+    "issues": "Informar de problemas",
+    "issuesDesc": "Informe de errores",
+    "contact": "Contáctenos",
+    "thanks": "Agradecimientos especiales",
+    "andMore": "y más tecnologías de código abierto..."
+  },
   "cache": {
     "clearAllTitle": "Clear All Cache",
     "clearAllBody": "This will clear ALL Contful cache globally:\n• All site content cache\n• Permission & config cache\n• User sessions (everyone will be logged out)\n• Rate limit counters\n\nThis action is irreversible. Continue?",
@@ -973,6 +1021,9 @@
   },
   "license": {
     "title": "License Info",
+    "community": "Edición comunitaria Apache 2.0",
+    "subscribe": "Suscribirse a Enterprise",
+    "upgrade": "Actualice a Enterprise para obtener licencia comercial, cifrado SM (criptografía nacional), informes de auditoría y mucho más.",
     "subtitle": "View enterprise license status and details",
     "active": "Licensed",
     "expired": "Expired",

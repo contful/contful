@@ -69,7 +69,9 @@
     "saveSuccess": "저장 성공",
     "deleteSuccess": "삭제 성공",
     "createSuccess": "생성 성공",
-    "clearCache": "캐시 삭제"
+    "clearCache": "캐시 삭제",
+    "next": "다음",
+    "prev": "이전"
   },
   "menu": {
     "dashboard": "대시보드",
@@ -88,7 +90,8 @@
     "contentSchemas": "콘텐츠 모델",
     "auditLogs": "감사 로그",
     "systemConfig": "시스템 설정",
-    "license": "라이선스 정보"
+    "license": "라이선스 정보",
+    "webhooks": "Webhook"
   },
   "auth": {
     "login": "Login",
@@ -237,6 +240,9 @@
     "deleteConfirm": "Delete this field?",
     "deleteSuccess": "Field deleted successfully",
     "deleteFailed": "Failed to delete field",
+    "enumOptions": "열거형 옵션",
+    "enumOptionPlaceholder": "옵션 값 입력",
+    "addEnumOption": "추가",
     "dialogTitle": "Add/Edit Field",
     "fieldName": "Field Name",
     "fieldNamePlaceholder": "e.g. title",
@@ -251,7 +257,15 @@
     "displayNameRequired": "Please enter display name",
     "typeRequired": "Please select field type",
     "pageTitle": "Page Title",
-    "collectionOrSingle": "Collection / Single"
+    "collectionOrSingle": "Collection / Single",
+    "targetSchemas": "대상 콘텐츠 스키마",
+    "multiple": "다중 선택",
+    "singleSelect": "단일 선택",
+    "multiSelect": "다중 선택",
+    "searchEntries": "항목 검색...",
+    "noMatch": "일치하는 결과가 없습니다",
+    "selectedEntries": "선택된 항목",
+    "relationHint": "연결할 항목을 선택하세요"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -273,6 +287,7 @@
     "subtitle": "Manage and publish your content entries",
     "entries": "Content Entries",
     "createEntry": "Create Entry",
+    "editEntry": "콘텐츠 편집",
     "published": "Published",
     "draft": "Draft",
     "archived": "Archived",
@@ -308,12 +323,20 @@
     "publish": "Publish",
     "unpublish": "Unpublish",
     "enterField": "Enter {fieldName}",
+    "enterEmail": "이메일 주소를 입력하세요",
+    "enterUrl": "URL을 입력하세요",
     "enterNumber": "Enter a number",
     "select": "Select",
     "yes": "Yes",
     "no": "No",
     "clearCacheHint": "Clear OpenAPI content cache",
-    "cacheCleared": "Cleared {count} cache entries"
+    "cacheCleared": "Cleared {count} cache entries",
+    "clearSiteCache": "이 사이트 캐시 지우기",
+    "clearSiteCacheConfirmTitle": "사이트 캐시 지우기 확인",
+    "clearSiteCacheConfirmBody": "이 사이트의 모든 콘텐츠 캐시(모든 콘텐츠 스키마 포함)를 지웁니다. 계속하시겠습니까?",
+    "clearSiteCacheConfirm": "지우기",
+    "clearSchemaCacheTitle": "스키마 캐시 지우기 확인",
+    "clearSchemaCacheBody": "「{schema}」의 콘텐츠 캐시를 지웁니다. 계속하시겠습니까?"
   },
   "media": {
     "title": "Media Library",
@@ -586,6 +609,14 @@
     "tzParis": "Europe/Paris (UTC+1)",
     "tzUTC": "UTC",
     "langKo": "Korean",
+    "profilePasswordExpiry": "비밀번호 유효기간",
+    "profilePasswordExpired": "만료됨",
+    "weappTitle": "2단계 인증(TOTP)",
+    "weappDesc": "표준 TOTP 프로토콜을 지원하며 일반적인 인증 앱과 호환됩니다",
+    "weappHint": "위챗 미니프로그램으로 스캔하면 바로 사용, 안전하고 편리합니다",
+    "profilePasswordExpireIn": "{days}일 후 만료",
+    "clearCacheTitle": "시스템 설정 캐시 지우기 확인",
+    "clearCacheBody": "시스템 설정 캐시는 전역(사이트 구분 없음)입니다. 지우면 다음 요청 시 다시 로드됩니다.",
     "langFr": "프랑스어",
     "seoKeywordsHint": "Separate multiple keywords with commas",
     "seoDescDefault": "Site description will appear here...",
@@ -921,7 +952,9 @@
     "sortOrder": "Sort Order",
     "perms": "items",
     "noData": "No permissions configured",
-    "fillRequired": "Required fields must be filled"
+    "fillRequired": "Required fields must be filled",
+    "clearCacheTitle": "권한 캐시 지우기 확인",
+    "clearCacheBody": "권한 캐시는 전역(사이트 구분 없음)입니다. 지우면 다음 요청 시 다시 로드됩니다."
   },
   "edition": {
     "community": "커뮤니티",
@@ -932,8 +965,27 @@
     "expandSidebar": "Expand sidebar",
     "skipToContent": "Skip to main content"
   },
+  "schedule": {
+    "title": "예약 설정",
+    "publishTime": "예약 게시 시간",
+    "unpublishTime": "예약 게시 중단 시간",
+    "clearPublish": "게시 시간 지우기",
+    "clearUnpublish": "게시 중단 시간 지우기",
+    "clearAll": "모든 예약 지우기",
+    "noSchedule": "예약 없음",
+    "unpublishAfterPublish": "게시 중단 시간은 게시 시간보다 늦어야 합니다",
+    "pendingPublish": "게시 대기",
+    "pendingUnpublish": "게시 중단 대기",
+    "listView": "목록",
+    "calendarView": "캘린더",
+    "setSuccess": "예약이 설정되었습니다",
+    "clearSuccess": "예약이 지워졌습니다"
+  },
   "license": {
     "title": "License Info",
+    "community": "Apache 2.0 커뮤니티 에디션",
+    "subscribe": "엔터프라이즈 에디션 구독",
+    "upgrade": "엔터프라이즈 에디션으로 업그레이드하면 상업 라이선스, SM(국가 암호) 암호화, 감사 보고서 등 고급 기능을 사용할 수 있습니다.",
     "subtitle": "View enterprise license status and details",
     "active": "Licensed",
     "expired": "Expired",
@@ -948,5 +1000,43 @@
     "commercial": "Commercial",
     "issuedDate": "Issued Date",
     "expiryDate": "Expiry Date"
+  },
+  "webhook": {
+    "title": "Webhook 관리",
+    "subtitle": "이벤트 알림 대상 URL을 설정합니다. 콘텐츠가 변경되면 자동으로 HTTP 요청을 전송합니다",
+    "create": "새 Webhook",
+    "name": "이름",
+    "events": "이벤트",
+    "status": "상태",
+    "actions": "작업",
+    "active": "활성",
+    "inactive": "비활성",
+    "test": "테스트",
+    "deliveries": "전송 기록",
+    "event": "이벤트 유형",
+    "attempt": "시도",
+    "error": "오류 메시지",
+    "time": "시간",
+    "createTitle": "새 Webhook",
+    "editTitle": "Webhook 편집",
+    "secret": "서명 비밀키"
+  },
+  "community": {
+    "title": "오픈 소스 커뮤니티",
+    "links": "커뮤니티 링크",
+    "docs": "공식 문서",
+    "star": "GitHub Star",
+    "mirror": "국내 미러",
+    "issues": "문제 제보",
+    "issuesDesc": "버그 신고",
+    "contact": "문의하기",
+    "thanks": "특별히 감사드립니다",
+    "andMore": "그리고 더 많은 오픈 소스 기술..."
+  },
+  "cache": {
+    "clearAllTitle": "모든 캐시 지우기",
+    "clearAllBody": "Contful의 전역 캐시를 모두 지웁니다:\n• 모든 사이트 콘텐츠 캐시\n• 권한 및 설정 캐시\n• 사용자 세션(모든 사용자가 로그아웃됩니다)\n• 속도 제한 카운터\n\n이 작업은 되돌릴 수 없습니다. 계속하시겠습니까?",
+    "clearAllConfirm": "지우기",
+    "clearAllSuccess": "전역 캐시 {count}건을 지웠습니다"
   }
 }

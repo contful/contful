@@ -844,8 +844,11 @@
       "pathStyleForce": "强制路径样式（MinIO 适用）",
       "forcePathStyleHint": "MinIO 等自建 S3 服务需开启此选项",
       "baseUrl": "公开访问地址",
-      "baseUrlHint": "文件的公开 URL 前缀，留空使用自动推断地址"
-    }
+      "baseUrlHint": "文件的公开 URL 前缀，留空使用自动推断地址",
+      "cosBucketHint": "格式: {bucketName}-{AppID}，例如 my-bucket-1250000000"
+    },
+    "credentialNotice": "访问凭据（AccessKey / SecretKey）需在服务端配置文件或环境变量中配置，不通过控制台设置。",
+    "saved": "存储配置已保存"
   },
   "contentSchemas": {
     "title": "内容模型",

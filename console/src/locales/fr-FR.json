@@ -69,7 +69,9 @@
     "saveSuccess": "Enregistré avec succès",
     "deleteSuccess": "Supprimé avec succès",
     "createSuccess": "Créé avec succès",
-    "clearCache": "Vider le cache"
+    "clearCache": "Vider le cache",
+    "next": "Suivant",
+    "prev": "Précédent"
   },
   "menu": {
     "dashboard": "Tableau de bord",
@@ -88,7 +90,8 @@
     "contentSchemas": "Modèles de contenu",
     "auditLogs": "Journal d'audit",
     "systemConfig": "Configuration système",
-    "license": "Licence"
+    "license": "Licence",
+    "webhooks": "Webhooks"
   },
   "auth": {
     "login": "Login",
@@ -237,6 +240,9 @@
     "deleteConfirm": "Delete this field?",
     "deleteSuccess": "Field deleted successfully",
     "deleteFailed": "Failed to delete field",
+    "enumOptions": "Options d'énumération",
+    "enumOptionPlaceholder": "Saisir une option",
+    "addEnumOption": "Ajouter",
     "dialogTitle": "Add/Edit Field",
     "fieldName": "Field Name",
     "fieldNamePlaceholder": "e.g. title",
@@ -251,7 +257,15 @@
     "displayNameRequired": "Please enter display name",
     "typeRequired": "Please select field type",
     "pageTitle": "Page Title",
-    "collectionOrSingle": "Collection / Single"
+    "collectionOrSingle": "Collection / Single",
+    "targetSchemas": "Schémas de contenu cibles",
+    "multiple": "Multiple",
+    "singleSelect": "Unique",
+    "multiSelect": "Multiple",
+    "searchEntries": "Rechercher des entrées...",
+    "noMatch": "Aucun résultat",
+    "selectedEntries": "Entrées sélectionnées",
+    "relationHint": "Choisissez les entrées à lier"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -273,6 +287,7 @@
     "subtitle": "Manage and publish your content entries",
     "entries": "Content Entries",
     "createEntry": "Create Entry",
+    "editEntry": "Modifier l'entrée",
     "published": "Published",
     "draft": "Draft",
     "archived": "Archived",
@@ -308,12 +323,20 @@
     "publish": "Publish",
     "unpublish": "Unpublish",
     "enterField": "Enter {fieldName}",
+    "enterEmail": "Saisir l'adresse e-mail",
+    "enterUrl": "Saisir l'URL",
     "enterNumber": "Enter a number",
     "select": "Select",
     "yes": "Yes",
     "no": "No",
     "clearCacheHint": "Clear OpenAPI content cache",
-    "cacheCleared": "Cleared {count} cache entries"
+    "cacheCleared": "Cleared {count} cache entries",
+    "clearSiteCache": "Vider le cache du site",
+    "clearSiteCacheConfirmTitle": "Confirmer le vidage du cache du site",
+    "clearSiteCacheConfirmBody": "Tout le cache de contenu de ce site (tous les schémas) sera vidé. Continuer ?",
+    "clearSiteCacheConfirm": "Confirmer le vidage",
+    "clearSchemaCacheTitle": "Confirmer le vidage du cache du schéma",
+    "clearSchemaCacheBody": "Le cache de contenu de « {schema} » sera vidé. Continuer ?"
   },
   "media": {
     "title": "Media Library",
@@ -586,6 +609,14 @@
     "tzParis": "Europe/Paris (UTC+1)",
     "tzUTC": "UTC",
     "langKo": "Korean",
+    "profilePasswordExpiry": "Expiration du mot de passe",
+    "profilePasswordExpired": "Expiré",
+    "weappTitle": "Authentification à deux facteurs (TOTP)",
+    "weappDesc": "Protocole TOTP standard, compatible avec toutes les applications d'authentification courantes",
+    "weappHint": "Scannez avec le mini-programme WeChat — rapide et sécurisé",
+    "profilePasswordExpireIn": "Expire dans {days} jours",
+    "clearCacheTitle": "Confirmer le vidage du cache de configuration",
+    "clearCacheBody": "Le cache de configuration système est global (non lié à un site). Il sera rechargé à la prochaine requête.",
     "langFr": "Français",
     "seoKeywordsHint": "Separate multiple keywords with commas",
     "seoDescDefault": "Site description will appear here...",
@@ -921,7 +952,9 @@
     "sortOrder": "Sort Order",
     "perms": "items",
     "noData": "No permissions configured",
-    "fillRequired": "Required fields must be filled"
+    "fillRequired": "Required fields must be filled",
+    "clearCacheTitle": "Confirmer le vidage du cache des permissions",
+    "clearCacheBody": "Le cache des permissions est global (non lié à un site). Il sera rechargé à la prochaine requête."
   },
   "edition": {
     "community": "Communauté",
@@ -932,8 +965,27 @@
     "expandSidebar": "Expand sidebar",
     "skipToContent": "Skip to main content"
   },
+  "schedule": {
+    "title": "Planification",
+    "publishTime": "Heure de publication planifiée",
+    "unpublishTime": "Heure de dépublication planifiée",
+    "clearPublish": "Effacer l'heure de publication",
+    "clearUnpublish": "Effacer l'heure de dépublication",
+    "clearAll": "Effacer toute la planification",
+    "noSchedule": "Aucune planification",
+    "unpublishAfterPublish": "L'heure de dépublication doit être postérieure à l'heure de publication",
+    "pendingPublish": "Publication en attente",
+    "pendingUnpublish": "Dépublication en attente",
+    "listView": "Liste",
+    "calendarView": "Calendrier",
+    "setSuccess": "Planification enregistrée",
+    "clearSuccess": "Planification effacée"
+  },
   "license": {
     "title": "License Info",
+    "community": "Édition communautaire Apache 2.0",
+    "subscribe": "Souscrire à l'édition Enterprise",
+    "upgrade": "Passez à l'édition Enterprise pour obtenir la licence commerciale, le chiffrement SM (cryptographie nationale), les rapports d'audit et bien plus.",
     "subtitle": "View enterprise license status and details",
     "active": "Licensed",
     "expired": "Expired",
@@ -948,5 +1000,43 @@
     "commercial": "Commercial",
     "issuedDate": "Issued Date",
     "expiryDate": "Expiry Date"
+  },
+  "webhook": {
+    "title": "Gestion des Webhooks",
+    "subtitle": "Configurez les URL cibles des notifications d'événements ; Contful envoie une requête HTTP à chaque modification de contenu",
+    "create": "Nouveau Webhook",
+    "name": "Nom",
+    "events": "Événements",
+    "status": "Statut",
+    "actions": "Actions",
+    "active": "Activé",
+    "inactive": "Désactivé",
+    "test": "Tester",
+    "deliveries": "Livraisons",
+    "event": "Type d'événement",
+    "attempt": "Tentative",
+    "error": "Message d'erreur",
+    "time": "Heure",
+    "createTitle": "Nouveau Webhook",
+    "editTitle": "Modifier le Webhook",
+    "secret": "Clé de signature"
+  },
+  "community": {
+    "title": "Communauté open source",
+    "links": "Liens communautaires",
+    "docs": "Documentation officielle",
+    "star": "Star sur GitHub",
+    "mirror": "Site miroir",
+    "issues": "Signaler un problème",
+    "issuesDesc": "Rapport de bug",
+    "contact": "Nous contacter",
+    "thanks": "Remerciements particuliers",
+    "andMore": "et bien d'autres technologies open source..."
+  },
+  "cache": {
+    "clearAllTitle": "Vider tout le cache",
+    "clearAllBody": "Tout le cache Contful sera vidé globalement :\n• Cache de contenu de tous les sites\n• Cache des permissions et de la configuration\n• Sessions utilisateur (tous les utilisateurs seront déconnectés)\n• Compteurs de limitation de débit\n\nCette action est irréversible. Continuer ?",
+    "clearAllConfirm": "Confirmer le vidage",
+    "clearAllSuccess": "{count} entrées de cache global vidées"
   }
 }

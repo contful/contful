@@ -69,7 +69,9 @@
     "saveSuccess": "保存成功",
     "deleteSuccess": "削除成功",
     "createSuccess": "作成成功",
-    "clearCache": "キャッシュクリア"
+    "clearCache": "キャッシュクリア",
+    "next": "次へ",
+    "prev": "前へ"
   },
   "menu": {
     "dashboard": "ダッシュボード",
@@ -88,7 +90,8 @@
     "contentSchemas": "コンテンツモデル",
     "auditLogs": "監査ログ",
     "systemConfig": "システム設定",
-    "license": "ライセンス情報"
+    "license": "ライセンス情報",
+    "webhooks": "Webhook"
   },
   "auth": {
     "login": "Login",
@@ -237,6 +240,9 @@
     "deleteConfirm": "Delete this field?",
     "deleteSuccess": "Field deleted successfully",
     "deleteFailed": "Failed to delete field",
+    "enumOptions": "列挙型オプション",
+    "enumOptionPlaceholder": "オプション値を入力",
+    "addEnumOption": "追加",
     "dialogTitle": "Add/Edit Field",
     "fieldName": "Field Name",
     "fieldNamePlaceholder": "e.g. title",
@@ -251,7 +257,15 @@
     "displayNameRequired": "Please enter display name",
     "typeRequired": "Please select field type",
     "pageTitle": "Page Title",
-    "collectionOrSingle": "Collection / Single"
+    "collectionOrSingle": "Collection / Single",
+    "targetSchemas": "対象コンテンツモデル",
+    "multiple": "複数",
+    "singleSelect": "単一",
+    "multiSelect": "複数選択",
+    "searchEntries": "エントリーを検索...",
+    "noMatch": "一致する結果がありません",
+    "selectedEntries": "選択済みエントリー",
+    "relationHint": "関連付けるエントリーを選択してください"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -273,6 +287,7 @@
     "subtitle": "Manage and publish your content entries",
     "entries": "Content Entries",
     "createEntry": "Create Entry",
+    "editEntry": "コンテンツを編集",
     "published": "Published",
     "draft": "Draft",
     "archived": "Archived",
@@ -308,12 +323,20 @@
     "publish": "Publish",
     "unpublish": "Unpublish",
     "enterField": "Enter {fieldName}",
+    "enterEmail": "メールアドレスを入力してください",
+    "enterUrl": "URL を入力してください",
     "enterNumber": "Enter a number",
     "select": "Select",
     "yes": "Yes",
     "no": "No",
     "clearCacheHint": "Clear OpenAPI content cache",
-    "cacheCleared": "Cleared {count} cache entries"
+    "cacheCleared": "Cleared {count} cache entries",
+    "clearSiteCache": "このサイトのキャッシュを削除",
+    "clearSiteCacheConfirmTitle": "サイトキャッシュの削除確認",
+    "clearSiteCacheConfirmBody": "このサイトのすべてのコンテンツキャッシュ（すべてのコンテンツモデル）を削除します。続行しますか？",
+    "clearSiteCacheConfirm": "削除する",
+    "clearSchemaCacheTitle": "モデルキャッシュの削除確認",
+    "clearSchemaCacheBody": "「{schema}」のコンテンツキャッシュを削除します。続行しますか？"
   },
   "media": {
     "title": "Media Library",
@@ -586,6 +609,14 @@
     "tzParis": "Europe/Paris (UTC+1)",
     "tzUTC": "UTC",
     "langKo": "Korean",
+    "profilePasswordExpiry": "パスワード有効期限",
+    "profilePasswordExpired": "期限切れ",
+    "weappTitle": "二要素認証（TOTP）",
+    "weappDesc": "標準 TOTP プロトコルに対応し、一般的な認証アプリで利用できます",
+    "weappHint": "WeChat ミニプログラムでスキャンするだけ、安全で簡単",
+    "profilePasswordExpireIn": "{days} 日後に期限切れ",
+    "clearCacheTitle": "システム設定キャッシュの削除確認",
+    "clearCacheBody": "システム設定キャッシュはグローバル（サイトごとではありません）です。削除すると次回リクエスト時に再読み込みされます。",
     "langFr": "フランス語",
     "seoKeywordsHint": "Separate multiple keywords with commas",
     "seoDescDefault": "Site description will appear here...",
@@ -921,7 +952,9 @@
     "sortOrder": "Sort Order",
     "perms": "items",
     "noData": "No permissions configured",
-    "fillRequired": "Required fields must be filled"
+    "fillRequired": "Required fields must be filled",
+    "clearCacheTitle": "権限キャッシュの削除確認",
+    "clearCacheBody": "権限キャッシュはグローバル（サイトごとではありません）です。削除すると次回リクエスト時に再読み込みされます。"
   },
   "edition": {
     "community": "コミュニティ",
@@ -932,8 +965,27 @@
     "expandSidebar": "Expand sidebar",
     "skipToContent": "Skip to main content"
   },
+  "schedule": {
+    "title": "スケジュール設定",
+    "publishTime": "公開予約日時",
+    "unpublishTime": "非公開予約日時",
+    "clearPublish": "公開日時をクリア",
+    "clearUnpublish": "非公開日時をクリア",
+    "clearAll": "すべてのスケジュールをクリア",
+    "noSchedule": "スケジュールはありません",
+    "unpublishAfterPublish": "非公開日時は公開日時より後に設定してください",
+    "pendingPublish": "公開待ち",
+    "pendingUnpublish": "非公開待ち",
+    "listView": "リスト",
+    "calendarView": "カレンダー",
+    "setSuccess": "スケジュールを設定しました",
+    "clearSuccess": "スケジュールをクリアしました"
+  },
   "license": {
     "title": "License Info",
+    "community": "Apache 2.0 コミュニティエディション",
+    "subscribe": "エンタープライズエディションを購読",
+    "upgrade": "エンタープライズエディションにアップグレードすると、商用ライセンス、SM（国密）暗号化、監査レポートなどの高度な機能が利用できます。",
     "subtitle": "View enterprise license status and details",
     "active": "Licensed",
     "expired": "Expired",
@@ -948,5 +1000,43 @@
     "commercial": "Commercial",
     "issuedDate": "Issued Date",
     "expiryDate": "Expiry Date"
+  },
+  "webhook": {
+    "title": "Webhook 管理",
+    "subtitle": "イベント通知先の URL を設定します。コンテンツが変更されると自動的に HTTP リクエストを送信します",
+    "create": "Webhook を新規作成",
+    "name": "名前",
+    "events": "イベント",
+    "status": "ステータス",
+    "actions": "操作",
+    "active": "有効",
+    "inactive": "無効",
+    "test": "テスト",
+    "deliveries": "配信履歴",
+    "event": "イベント種別",
+    "attempt": "試行回数",
+    "error": "エラーメッセージ",
+    "time": "日時",
+    "createTitle": "Webhook を新規作成",
+    "editTitle": "Webhook を編集",
+    "secret": "署名シークレット"
+  },
+  "community": {
+    "title": "オープンソースコミュニティ",
+    "links": "コミュニティリンク",
+    "docs": "公式ドキュメント",
+    "star": "GitHub で Star",
+    "mirror": "ミラーサイト",
+    "issues": "問題報告",
+    "issuesDesc": "バグ報告",
+    "contact": "お問い合わせ",
+    "thanks": "特別な感謝",
+    "andMore": "その他多数のオープンソース技術..."
+  },
+  "cache": {
+    "clearAllTitle": "すべてのキャッシュを削除",
+    "clearAllBody": "Contful のグローバルキャッシュをすべて削除します：\n• すべてのサイトのコンテンツキャッシュ\n• 権限と設定のキャッシュ\n• ユーザーセッション（すべてのユーザーがログアウトされます）\n• レート制限カウンター\n\nこの操作は取り消せません。続行しますか？",
+    "clearAllConfirm": "削除する",
+    "clearAllSuccess": "グローバルキャッシュを {count} 件削除しました"
   }
 }

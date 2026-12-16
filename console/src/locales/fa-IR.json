@@ -90,7 +90,8 @@
     "contentSchemas": "Content Schemas",
     "auditLogs": "Audit Logs",
     "systemConfig": "System Settings",
-    "license": "License Info"
+    "license": "License Info",
+    "webhooks": "وب‌هوک"
   },
   "auth": {
     "login": "Login",
@@ -256,7 +257,15 @@
     "displayNameRequired": "Please enter display name",
     "typeRequired": "Please select field type",
     "pageTitle": "Page Title",
-    "collectionOrSingle": "Collection / Single"
+    "collectionOrSingle": "Collection / Single",
+    "targetSchemas": "طرح‌واره‌های محتوای هدف",
+    "multiple": "چندانتخابی",
+    "singleSelect": "تک‌انتخابی",
+    "multiSelect": "چندانتخابی",
+    "searchEntries": "جستجوی ورودی‌ها...",
+    "noMatch": "نتیجه‌ای یافت نشد",
+    "selectedEntries": "ورودی‌های انتخاب‌شده",
+    "relationHint": "ورودی‌هایی را که می‌خواهید پیوند دهید انتخاب کنید"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -278,6 +287,7 @@
     "subtitle": "Manage and publish your content entries",
     "entries": "Content Entries",
     "createEntry": "Create Entry",
+    "editEntry": "ویرایش محتوا",
     "published": "Published",
     "draft": "Draft",
     "archived": "Archived",
@@ -687,6 +697,12 @@
     "profileUser": "User",
     "profileMFA": "Two-Factor Auth",
     "profileCreatedAt": "Created At",
+    "profilePasswordExpiry": "اعتبار رمز عبور",
+    "profilePasswordExpired": "منقضی شده",
+    "weappTitle": "احراز هویت دو مرحله‌ای (TOTP)",
+    "weappDesc": "پروتکل استاندارد TOTP، سازگار با همهٔ برنامه‌های احراز هویت رایج",
+    "weappHint": "با مینی‌برنامهٔ وی‌چت اسکن کنید — سریع و امن",
+    "profilePasswordExpireIn": "انقضا تا {days} روز",
     "profileUpdateSuccess": "Profile updated successfully",
     "profileUpdateFailed": "Failed to update profile",
     "profileChangeAvatar": "Change Avatar",
@@ -965,6 +981,38 @@
     "setSuccess": "Schedule set successfully",
     "clearSuccess": "Schedule cleared"
   },
+  "webhook": {
+    "title": "مدیریت وب‌هوک",
+    "subtitle": "نشانی‌های هدف برای اطلاع‌رسانی رویدادها را پیکربندی کنید؛ هنگام تغییر محتوا، Contful درخواست HTTP ارسال می‌کند",
+    "create": "وب‌هوک جدید",
+    "name": "نام",
+    "events": "رویدادها",
+    "status": "وضعیت",
+    "actions": "عملیات",
+    "active": "فعال",
+    "inactive": "غیرفعال",
+    "test": "آزمایش",
+    "deliveries": "سابقهٔ تحویل",
+    "event": "نوع رویداد",
+    "attempt": "تلاش",
+    "error": "پیام خطا",
+    "time": "زمان",
+    "createTitle": "وب‌هوک جدید",
+    "editTitle": "ویرایش وب‌هوک",
+    "secret": "کلید امضا"
+  },
+  "community": {
+    "title": "انجمن متن‌باز",
+    "links": "پیوندهای انجمن",
+    "docs": "مستندات رسمی",
+    "star": "ستاره در GitHub",
+    "mirror": "سایت آینه‌ای",
+    "issues": "گزارش مشکل",
+    "issuesDesc": "گزارش اشکال",
+    "contact": "تماس با ما",
+    "thanks": "تشکر ویژه",
+    "andMore": "و دیگر فناوری‌های متن‌باز..."
+  },
   "cache": {
     "clearAllTitle": "Clear All Cache",
     "clearAllBody": "This will clear ALL Contful cache globally:\n• All site content cache\n• Permission & config cache\n• User sessions (everyone will be logged out)\n• Rate limit counters\n\nThis action is irreversible. Continue?",
@@ -973,6 +1021,9 @@
   },
   "license": {
     "title": "License Info",
+    "community": "نسخهٔ اجتماعی Apache 2.0",
+    "subscribe": "اشتراک نسخهٔ Enterprise",
+    "upgrade": "برای دریافت مجوز تجاری، رمزنگاری SM (رمزنگاری ملی)، گزارش‌های حسابرسی و امکانات بیشتر به نسخهٔ Enterprise ارتقا دهید.",
     "subtitle": "View enterprise license status and details",
     "active": "Licensed",
     "expired": "Expired",
