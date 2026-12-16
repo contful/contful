@@ -25,6 +25,8 @@ export interface Entry {
   created_time: string
   updated_time: string
   values?: Record<string, any>
+  /** populate 的关联条目（后端 model/entry_dto.go 的 `_resolved`，v1.6.10 起在 TS 侧可见） */
+  _resolved?: Record<string, any>
 }
 
 export interface EntryVersion {
@@ -197,7 +199,10 @@ export interface EntryOptionItem {
 }
 
 export interface EntryOptionsParams {
-  schema_id: string
+  /** 搜索模式必填（可逗号分隔多个 schema id）；ids 模式下可省略 */
+  schema_id?: string
+  /** 逗号分隔 entry id（≤100）。出现即进入 ids 回查模式，忽略 search/分页 */
+  ids?: string
   search?: string
   page?: number
   page_size?: number
@@ -206,4 +211,17 @@ export interface EntryOptionsParams {
 // 获取关联条目选项（用于 relation 字段的搜索下拉）
 export function getEntryOptions(params: EntryOptionsParams) {
   return get<ListResponse<EntryOptionItem>>('/content/entries/options', { params })
+}
+
+/**
+ * 按条目 ID 批量回查 options（relation 标签回填）
+ *
+ * 不传 schema_id：一次请求跨 schema 回查；单次上限 100 个 id（超限后端返回 400）。
+ *
+ * @param ids entry id 列表
+ */
+export function getEntryOptionsByIds(ids: string[]) {
+  return get<ListResponse<EntryOptionItem>>('/content/entries/options', {
+    params: { ids: ids.join(',') },
+  })
 }

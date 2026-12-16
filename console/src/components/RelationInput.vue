@@ -5,6 +5,14 @@
 import { ref, watch, computed, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getEntryOptions, type EntryOptionItem } from '@/api/entry'
+import {
+  ensureRelationLabels,
+  fallbackLabel,
+  getRelationLabel,
+  relationKey,
+  setRelationLabel,
+  type RelationRef,
+} from '@/composables/useRelationLabels'
 
 const { t } = useI18n()
 
@@ -49,28 +57,27 @@ function getSchemaColor(schemaId: string): string {
   return schemaColors[idx % schemaColors.length]
 }
 
-// ── Selected Entry Cache ─────────────────────────────────────────────────────
-// Cache schema_name + title for selected entries so we can display them
-// without re-fetching. Populated when items are selected from search results.
+// ── Selected Entry Labels ────────────────────────────────────────────────────
+// 标签来自模块级共享缓存（composables/useRelationLabels）：
+// - 搜索选中时由 setRelationLabel 写入（零额外请求）；
+// - 编辑态已有的 refs 由下方 watch 触发批量回查（跨 schema 一次请求）；
+// - 未 resolve 时降级展示 id 前 8 位（不显示完整 UUID）。
 
-const selectedEntryCache = ref<Record<string, { schema_name: string; title: string }>>({})
-
-function getCacheKey(ref: { schema: string; id: string }): string {
-  return `${ref.schema}:${ref.id}`
+function getSelectedDisplay(ref: RelationRef): { schema_name: string; title: string } {
+  const hit = getRelationLabel(ref)
+  return hit
+    ? { schema_name: hit.schema_name, title: hit.title }
+    : { schema_name: '', title: fallbackLabel(ref) }
 }
 
-function getSelectedDisplay(ref: { schema: string; id: string }): { schema_name: string; title: string } {
-  const key = getCacheKey(ref)
-  return selectedEntryCache.value[key] || { schema_name: ref.schema, title: ref.id }
-}
-
-function addToCache(item: EntryOptionItem): void {
-  const key = `${item.schema_id}:${item.id}`
-  selectedEntryCache.value[key] = {
-    schema_name: item.schema_name,
-    title: item.title,
-  }
-}
+// 挂载即回填（编辑态：已有 modelValue 的 refs）；deep 覆盖「外部重置表单」场景
+watch(
+  () => props.modelValue,
+  (refs) => {
+    if (refs?.length) void ensureRelationLabels(refs as RelationRef[])
+  },
+  { immediate: true, deep: true },
+)
 
 // ── Search State ─────────────────────────────────────────────────────────────
 
@@ -124,7 +131,7 @@ function isSelected(item: EntryOptionItem): boolean {
 }
 
 function selectOption(item: EntryOptionItem): void {
-  addToCache(item)
+  setRelationLabel(item)
   const ref = { schema: item.schema_id, id: item.id }
 
   if (multiple.value) {
@@ -230,7 +237,9 @@ onUnmounted(() => {
             :closable="!disabled"
             @close="removeOption(props.modelValue[0])"
           >
-            [{{ getSelectedDisplay(props.modelValue[0]).schema_name }}]
+            <template v-if="getSelectedDisplay(props.modelValue[0]).schema_name">
+              [{{ getSelectedDisplay(props.modelValue[0]).schema_name }}]
+            </template>
             {{ getSelectedDisplay(props.modelValue[0]).title }}
           </t-tag>
         </template>
@@ -239,13 +248,15 @@ onUnmounted(() => {
         <template v-else>
           <t-tag
             v-for="ref in props.modelValue"
-            :key="getCacheKey(ref)"
+            :key="relationKey(ref)"
             :theme="(getSchemaColor(ref.schema) as any)"
             variant="light"
             :closable="!disabled"
             @close="removeOption(ref)"
           >
-            [{{ getSelectedDisplay(ref).schema_name }}]
+            <template v-if="getSelectedDisplay(ref).schema_name">
+              [{{ getSelectedDisplay(ref).schema_name }}]
+            </template>
             {{ getSelectedDisplay(ref).title }}
           </t-tag>
         </template>
