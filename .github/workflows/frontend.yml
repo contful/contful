@@ -24,6 +24,11 @@ jobs:
         run: npx vue-tsc --noEmit
         working-directory: console
 
+      # i18n key 一致性检查（en-US 缺失 / 任意语言多余 key 会 fail），放在 Build 之前快速失败
+      - name: i18n key check
+        run: yarn i18n:check
+        working-directory: console
+
       - name: Build
         run: yarn build
         working-directory: console

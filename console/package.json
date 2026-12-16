@@ -1,6 +1,6 @@
 {
   "name": "contful-console",
-  "version": "1.6.9",
+  "version": "1.6.10",
   "type": "module",
   "license": "Apache-2.0",
   "author": "reepu.com (https://reepu.com)",
@@ -14,7 +14,10 @@
     "build": "vite build",
     "typecheck": "vue-tsc --noEmit",
     "preview": "vite preview",
-    "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix"
+    "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix",
+    "i18n:check": "node scripts/check-i18n.mjs",
+    "i18n:check:strict": "node scripts/check-i18n.mjs --strict",
+    "i18n:list": "node scripts/check-i18n.mjs --list"
   },
   "dependencies": {
     "@tinymce/tinymce-vue": "^6.3.0",

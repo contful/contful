@@ -24,6 +24,12 @@
 #   - 管理后台: http://localhost     (Console SPA + Admin API)
 #   - Open API:  http://localhost:8080
 #
+# 镜像来源:
+#   默认拉取 ghcr.io/contful/{console,openapi}:postgresql-latest
+#   - ghcr.io 公开镜像无需登录即可 pull
+#   - 如需锁定版本，在 .env 里设置 CONTFUL_TAG=v1.6.10
+#   - 如遇限流/内网环境，可先 docker pull 再 docker tag 替换本地 tag
+#
 # 日志查看:
 #   docker logs -f contful-console
 #   docker exec contful-console cat /app/logs/admin-api.log
@@ -36,7 +42,7 @@ services:
   # Console 服务（Console SPA + Admin API，OpenResty 对外 :80 :443）
   # ---------------------------------------------------------------------------
   console:
-    image: contful/console:postgresql-latest
+    image: ghcr.io/contful/console:${CONTFUL_TAG:-postgresql-latest}
     # 环境变量模式（推荐）
     environment:
       - DB_HOST=postgres
@@ -79,7 +85,7 @@ services:
   # Open API 服务（无状态，可水平扩展）
   # ---------------------------------------------------------------------------
   openapi:
-    image: contful/openapi:postgresql-latest
+    image: ghcr.io/contful/openapi:${CONTFUL_TAG:-postgresql-latest}
     # 环境变量模式（推荐）
     environment:
       - DB_HOST=postgres

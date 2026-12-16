@@ -87,8 +87,8 @@ cp .env.example .env
 **4. 拉取镜像并启动**
 
 ```bash
-docker pull contful/console:postgresql-latest
-docker pull contful/openapi:postgresql-latest
+docker pull ghcr.io/contful/console:postgresql-latest
+docker pull ghcr.io/contful/openapi:postgresql-latest
 docker compose -f docker/docker-compose.yaml --env-file .env up -d
 ```
 
@@ -109,8 +109,8 @@ docker compose -f docker/docker-compose.yaml --env-file .env up -d
 
 ```bash
 # 构建镜像（在 contful/ 目录执行）
-docker build -f docker/Dockerfile.console -t contful/console:pg-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-amd64-latest .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-latest .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-latest .
 
 # 启动
 docker compose -f docker/docker-compose.yaml --env-file .env up -d
