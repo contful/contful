@@ -9,7 +9,7 @@ Open source Headless CMS with multi-site management support.
 
 | Layer | Technology |
 |-------|------------|
-| Backend | Go 1.25 / Gin / GORM |
+| Backend | Go 1.27 / Gin / GORM |
 | Frontend | Vue 3.5 / TDesign / Vite 8 |
 | Database | PostgreSQL 18 |
 | Cache | Valkey 9 |
@@ -46,7 +46,7 @@ Log in to the admin dashboard with the following credentials after first deploym
 
 - PostgreSQL 18
 - Valkey 9+
-- Go 1.25+
+- Go 1.27+
 - Node.js 24+
 
 ### Method 1: Docker Deployment

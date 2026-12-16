@@ -8,7 +8,7 @@
 
 | レイヤー | 技術 |
 |---------|------|
-| バックエンド | Go 1.25 / Gin / GORM |
+| バックエンド | Go 1.27 / Gin / GORM |
 | フロントエンド | Vue 3.5 / TDesign / Vite 8 |
 | データベース | PostgreSQL 18 |
 | キャッシュ | Valkey 9 |
@@ -45,7 +45,7 @@ contful/
 
 - PostgreSQL 18
 - Valkey 9+
-- Go 1.25+
+- Go 1.27+
 - Node.js 24+
 
 ### 方法1：Docker デプロイ

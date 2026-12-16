@@ -8,7 +8,7 @@
 
 | 레이어 | 기술 |
 |--------|------|
-| 백엔드 | Go 1.25 / Gin / GORM |
+| 백엔드 | Go 1.27 / Gin / GORM |
 | 프론트엔드 | Vue 3.5 / TDesign / Vite 8 |
 | 데이터베이스 | PostgreSQL 18 |
 | 캐시 | Valkey 9 |
@@ -45,7 +45,7 @@ contful/
 
 - PostgreSQL 18
 - Valkey 9+
-- Go 1.25+
+- Go 1.27+
 - Node.js 24+
 
 ### 방법 1: Docker 배포
