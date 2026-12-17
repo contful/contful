@@ -130,8 +130,8 @@ func makeRefIDs(n int) []string {
 func TestPopulateRelationsRejectsTooManyRefs(t *testing.T) {
 	s := &EntryService{}
 
-	ids := makeRefIDs(maxPopulateRefs + 1)                // 201 个不同 id
-	value := refValueOf(append(ids, ids[:5]...)...)       // 再塞 5 个重复 id
+	ids := makeRefIDs(maxPopulateRefs + 1)          // 201 个不同 id
+	value := refValueOf(append(ids, ids[:5]...)...) // 再塞 5 个重复 id
 	entries := []*model.Entry{relationEntry(uuid.New().String(), "author", value)}
 
 	got, err := s.PopulateRelations(nil, uuid.Nil, entries, []string{"author"})
