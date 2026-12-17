@@ -370,3 +370,23 @@ func requestsQuery(t *testing.T, f *fakeAdmin, _ int) string {
 	}
 	return ""
 }
+
+// TestEntryListPopulateAppend --populate 多次传参是追加（pflag stringSlice 约定），不是覆盖。
+func TestEntryListPopulateAppend(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+
+	code, _, errOut := runCLI(t, srv, cfg, "entry", "list", "--schema", "article",
+		"--populate", "author", "--populate", "cover,tags")
+	if code != 0 {
+		t.Fatalf("entry list 应成功：%d %s", code, errOut)
+	}
+	lists := f.requestsOf("GET", "/admin/api/v1/content/entries")
+	if len(lists) != 1 {
+		t.Fatalf("应发出 1 次列表请求，实际 %d 次", len(lists))
+	}
+	if got := lists[0].Query; !strings.Contains(got, "populate=author%2Ccover%2Ctags") {
+		t.Fatalf("--populate 应追加而不是覆盖：%q", got)
+	}
+}

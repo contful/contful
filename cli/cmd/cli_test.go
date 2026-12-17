@@ -408,3 +408,48 @@ func TestInitWritesConfigAndVerifies(t *testing.T) {
 		}
 	}
 }
+
+// TestInitDoesNotOverwriteByDefault 覆盖确认的默认值是「否」：空输入（直接回车 / 管道 EOF）
+// 必须取消而不是把已有配置冲掉；--force 才覆盖。
+func TestInitDoesNotOverwriteByDefault(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+
+	if code, _, errOut := runCLI(t, srv, cfg, "init", "--base-url", srv.URL, "--token", testToken, "--site", "site-1"); code != 0 {
+		t.Fatalf("首次 init 应成功：%d %s", code, errOut)
+	}
+	before, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+
+	// 第二次 init，空 stdin（EOF）→ 覆盖确认取默认值 "n" → 取消，配置不变
+	code, out, errOut := runCLI(t, srv, cfg, "init", "--base-url", "https://other.example.com", "--token", "ctf_other_zzzz")
+	if code != 2 {
+		t.Fatalf("默认应答应取消覆盖（退出码 2），实际 %d（out=%s err=%s）", code, out, errOut)
+	}
+	if !strings.Contains(out, "(y/N)") {
+		t.Fatalf("提示应显示 (y/N)：%s", out)
+	}
+	after, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("取消后配置不应被修改：\n--- before ---\n%s\n--- after ---\n%s", before, after)
+	}
+
+	// --force 才覆盖
+	code, _, errOut = runCLI(t, srv, cfg, "init", "--force", "--base-url", srv.URL, "--token", "ctf_other_zzzz")
+	if code != 0 {
+		t.Fatalf("--force 应成功：%d %s", code, errOut)
+	}
+	forced, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	if !strings.Contains(string(forced), "ctf_other_zzzz") {
+		t.Fatalf("--force 应覆盖配置：\n%s", forced)
+	}
+}
