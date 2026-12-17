@@ -19,7 +19,8 @@
 - OpenAPI REST `GET /api/v1/content/:slug?populate=` 与 `GET /api/v1/content/:slug/:id?populate=`：
   点名字段的裸 refs 就地替换为摘要数组 `[{id, schema_slug, title, slug}]`；缓存 key 末尾追加
   canonical 段 `:p=<sha1[:8]>`（`populate=a,b` 与 `populate=b,a` 同 key；不传 populate 时老 key 完全不变）
-- GraphQL：新增 `RelationRef { id schema title slug }` 对象类型，relation 字段返回 `[RelationRef]`
+- GraphQL：新增 `RelationRef { id schemaSlug title slug }` 对象类型，relation 字段返回 `[RelationRef]`
+  （`schemaSlug` 的值是**内容模型 slug**，字段名带 `Slug` 以区别于 relation 载荷里的 `schema` = schema UUID）
 - admin `GET /content/entries/:id/references`：反向引用只读查询（谁引用了本条目，含 `title` / `updated_at`，站点内隔离、`LIMIT 200`）
 - 控制台：列表 relation 列直接吃后端 `_resolved`（0 个额外请求）；条目编辑弹窗新增「被以下条目引用」只读区块
 - 控制台：`useRelationLabels.prewarmRelationLabels()` —— 用后端摘要预热共享标签缓存
@@ -35,8 +36,8 @@
   `{id, schema_id, schema_name, title, updated_at}`；跨站与软删条目不再出现在结果里
 - populate 参数统一规则（admin 与 OpenAPI 双端一致）：1 跳上限、去重后 ≤ 5 个字段、字段名白名单
   `^[A-Za-z0-9_-]{1,200}$`、结果 canonical 排序；超限一律 **400 且指出哪一项超限**
-- GraphQL `RelationRef.schema` 的值是 **schema slug**，而 relation 值载荷里的 `schema` 是 **schema UUID**（同名不同义）；
-  REST 侧用 `schema_slug` 规避歧义
+- GraphQL `RelationRef.schemaSlug` 的值是 **schema slug**，而 relation 值载荷里的 `schema` 是 **schema UUID**
+  （避免同名不同义：字段名显式带 `Slug`，REST 侧对应 `schema_slug`）
 - 删除保护 409 响应的 `referencing_entries` 元素新增 `schema_id` / `schema_slug` / `title` / `updated_at`（只增字段，向后兼容）
 
 ### Fixed
@@ -65,10 +66,10 @@
   query { article(first: 20) { edges { author } } }
 
   # v1.7.0
-  query { article(first: 20) { edges { author { id schema title slug } } } }
+  query { article(first: 20) { edges { author { id schemaSlug title slug } } } }
   ```
 
-  `schema` 返回的是 schema slug；解析不到（未发布 / 软删 / 跨站 / 已删除）的引用不会出现在数组里。
+  `schemaSlug` 返回的是内容模型 slug；解析不到（未发布 / 软删 / 跨站 / 已删除）的引用不会出现在数组里。
 - **admin `_resolved` 消费方**：按 `EntryOptionItem`（`id/schema_id/schema_name/title/updated_at`）读取，
   不要再按完整 `EntryResponse` 取 `values`（控制台此前未消费该字段，无影响）。
 - **`?populate=` 超限**：深度 > 1、字段数 > 5、单请求 ref 总数 > 200 一律返回 400 并指出超限项，

@@ -235,11 +235,15 @@ func mapFieldType(fieldType string) graphql.Output {
 		return graphql.DateTime
 	case "media":
 		return AssetType
+	case "relation":
+		// v1.7.0：relation 由标量 String（此前恒为 null）改为 [RelationRef] 摘要数组；
+		// multiple 与否都统一返回数组（见 CHANGELOG 的 BREAKING 与迁移说明）。
+		return graphql.NewList(RelationRefType)
 	case "json":
 		return graphql.String // JSON 序列化为 string
 	case "color":
 		return graphql.String
-	default: // text, textarea, rich_text, slug, relation, repeater 等
+	default: // text, textarea, rich_text, slug, repeater 等
 		return graphql.String
 	}
 }

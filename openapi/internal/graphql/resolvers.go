@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/contful/contful/openapi/internal/repository"
+	"github.com/contful/contful/openapi/internal/service"
 	"github.com/google/uuid"
 )
 
@@ -86,10 +87,16 @@ func (r *Resolver) entryListResolver(
 		return nil, fmt.Errorf("query entries failed: %w", err)
 	}
 
+	// 整页一次批量解析被引用条目摘要（无 ref → 0 SQL，不逐字段 N+1）
+	refs, err := r.collectRefSummaries(c, siteID, entries, fields)
+	if err != nil {
+		return nil, err
+	}
+
 	// 转换为 GraphQL 结果
 	result := make([]map[string]interface{}, 0, len(entries))
 	for i := range entries {
-		result = append(result, r.entryToMap(&entries[i], fields))
+		result = append(result, r.entryToMap(&entries[i], fields, refs))
 	}
 	return result, nil
 }
@@ -111,7 +118,13 @@ func (r *Resolver) singleEntryResolver(c context.Context, siteID uuid.UUID, sche
 		return nil, fmt.Errorf("entry not found")
 	}
 
-	return r.entryToMap(entry, fields), nil
+	// 单条与列表走同一套批量摘要解析（入口唯一）
+	refs, err := r.collectRefSummaries(c, siteID, []repository.Entry{*entry}, fields)
+	if err != nil {
+		return nil, err
+	}
+
+	return r.entryToMap(entry, fields, refs), nil
 }
 
 // singleEntryByIDResolver 按 ID 查询单条
@@ -141,11 +154,79 @@ func (r *Resolver) singleEntryByIDResolver(c context.Context, siteID uuid.UUID, 
 		return nil, fmt.Errorf("entry not found")
 	}
 
-	return r.entryToMap(entry, fields), nil
+	// 单条与列表走同一套批量摘要解析（入口唯一）
+	refs, err := r.collectRefSummaries(c, siteID, []repository.Entry{*entry}, fields)
+	if err != nil {
+		return nil, err
+	}
+
+	return r.entryToMap(entry, fields, refs), nil
 }
 
-// entryToMap 将 Entry 转换为 GraphQL 可返回的 map
-func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field) map[string]interface{} {
+// collectRefSummaries 收集整页所有 relation 字段的 ref → 一次批量解析（1 SQL，无 ref 时 0 SQL）。
+//
+//   - 与 REST populate 共用**同一处**可见性判定（repository.ResolveEntryRefs 内拼
+//     `status = 'published'`，共享知识第 3 条），不引入第二条 SQL；
+//   - ids 去重：整页多条条目指向同一目标只解析一次；
+//   - 目标数 > service.MaxPopulateRefs → 直接报错（GraphQL 会把它放进响应的 errors 数组），
+//     与 REST 的 400 口径一致，不静默截断（§4.2）；
+//   - 注意：GraphQL 没有 ?populate 开关，整页的 relation 字段都会被解析（已知代价，§12-U9）。
+func (r *Resolver) collectRefSummaries(ctx context.Context, siteID uuid.UUID, entries []repository.Entry, fields []repository.Field) (map[uuid.UUID]repository.RefSummary, error) {
+	// 该 schema 没有任何 relation 字段 → 0 SQL（无 relation 的 schema 查询 SQL 条数不变）
+	relationFields := make(map[string]struct{}, 4)
+	for i := range fields {
+		if fields[i].FieldType == "relation" && fields[i].Name != "" {
+			relationFields[fields[i].Name] = struct{}{}
+		}
+	}
+	if len(relationFields) == 0 || len(entries) == 0 {
+		return nil, nil
+	}
+
+	ids := make([]uuid.UUID, 0, 8)
+	seen := make(map[uuid.UUID]struct{}, 8)
+	for i := range entries {
+		for _, v := range entries[i].Values {
+			if _, isRelation := relationFields[v.Field.Name]; !isRelation {
+				continue
+			}
+			for _, ref := range service.ExtractRefs(v.Value) {
+				id, err := uuid.Parse(ref.ID)
+				if err != nil {
+					continue // ref 里的 id 不是 UUID（脏数据 / 旧数据）→ 跳过
+				}
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil // 整页没有任何 ref → 不发 SQL
+	}
+	if len(ids) > service.MaxPopulateRefs {
+		return nil, fmt.Errorf("too many refs to resolve: max %d, got %d", service.MaxPopulateRefs, len(ids))
+	}
+
+	rows, err := r.entryRepo.ResolveEntryRefs(ctx, siteID, ids, true)
+	if err != nil {
+		return nil, fmt.Errorf("resolve relations failed: %w", err)
+	}
+
+	summaries := make(map[uuid.UUID]repository.RefSummary, len(rows))
+	for _, row := range rows {
+		summaries[row.ID] = row
+	}
+	return summaries, nil
+}
+
+// entryToMap 将 Entry 转换为 GraphQL 可返回的 map。
+//
+// refs 是整页批量解析出来的被引用条目摘要（id → 摘要）；relation 字段从它取值，
+// 拿不到就 []（可空类型，绝不返回半残对象）。
+func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field, refs map[uuid.UUID]repository.RefSummary) map[string]interface{} {
 	// 构建 fieldName → EntryValue 映射
 	valueMap := make(map[string]*repository.EntryValue)
 	for i := range entry.Values {
@@ -184,14 +265,16 @@ func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field
 			result[f.Name] = nil
 			continue
 		}
-		result[f.Name] = extractFieldValue(v, f.FieldType)
+		result[f.Name] = extractFieldValue(v, f.FieldType, refs)
 	}
 
 	return result
 }
 
 // extractFieldValue 从 EntryValue 中提取字段值
-func extractFieldValue(v *repository.EntryValue, fieldType string) interface{} {
+//
+// refs 是整页批量解析出来的引用摘要（relation 字段用），其他字段忽略它。
+func extractFieldValue(v *repository.EntryValue, fieldType string, refs map[uuid.UUID]repository.RefSummary) interface{} {
 	if v == nil || v.Value == nil {
 		return nil
 	}
@@ -234,9 +317,26 @@ func extractFieldValue(v *repository.EntryValue, fieldType string) interface{} {
 			return map[string]interface{}{"url": url}
 		}
 	case "relation":
-		if id, ok := v.Value["relation_id"]; ok {
-			return map[string]interface{}{"id": id}
+		// v1.7.0：relation 从孤零零的 relation_id 键改为读 refs 载荷（整页批量摘要），
+		// 返回 [RelationRef]。拿不到摘要（跨站 / draft / 软删 / 不存在）静默跳过。
+		out := make([]map[string]interface{}, 0, 2)
+		for _, ref := range service.ExtractRefs(v.Value) {
+			id, err := uuid.Parse(ref.ID)
+			if err != nil {
+				continue
+			}
+			s, ok := refs[id]
+			if !ok {
+				continue
+			}
+			out = append(out, map[string]interface{}{
+				"id":         s.ID.String(),
+				"schemaSlug": s.SchemaSlug, // 值是内容模型 slug（不是 refs 载荷里的 schema UUID）
+				"title":      s.Title,
+				"slug":       s.Slug,
+			})
 		}
+		return out
 	case "color":
 		if c, ok := v.Value["color"]; ok {
 			return c
