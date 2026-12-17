@@ -54,6 +54,48 @@ type RefTarget struct {
 	ID     string
 }
 
+// ResolvedAsset media 字段 populate 后的资源摘要（OpenAPI 专用）。
+//
+// 与 admin 的 model.AssetSummaryItem 有意不同：外部消费者要 url / filename / 尺寸，
+// title 兜底空串而非 "Untitled"（与 ResolvedRef 的处理口径一致）。
+//
+// 契约（共享知识第 18 条）：与 relation 的摘要同属 `fields.<name>` 的位置，
+// 但形态是**数组**（P0 单选也是 1 元素数组），asset 已删 / 跨站 / 软删时该字段为 `[]`。
+type ResolvedAsset struct {
+	ID           uuid.UUID `json:"id"`
+	Type         string    `json:"type"`
+	Name         string    `json:"name"`
+	Filename     string    `json:"filename"`
+	URL          string    `json:"url"`
+	ThumbnailURL *string   `json:"thumbnail_url,omitempty"`
+	MimeType     string    `json:"mime_type"`
+	Size         int64     `json:"size"`
+	Width        *int      `json:"width,omitempty"`
+	Height       *int      `json:"height,omitempty"`
+	Alt          string    `json:"alt,omitempty"`
+	Title        string    `json:"title,omitempty"`
+}
+
+// resolvedAssetOf 把 repository.Asset 投影成对外摘要。
+// **唯一投影点**：字段挑选 / filename 取 original_name 的规则只写在这里
+// （与 admin 侧 AssetSummaryOf 同构，避免 N 处重复挑字段）。
+func resolvedAssetOf(a repository.Asset) ResolvedAsset {
+	return ResolvedAsset{
+		ID:           a.ID,
+		Type:         a.Type,
+		Name:         a.Name,
+		Filename:     a.OriginalName,
+		URL:          a.URL,
+		ThumbnailURL: a.ThumbnailURL,
+		MimeType:     a.MimeType,
+		Size:         a.Size,
+		Width:        a.Width,
+		Height:       a.Height,
+		Alt:          a.Alt,
+		Title:        a.Title,
+	}
+}
+
 // ParsePopulate 解析 ?populate=（逗号分隔的 relation 字段名）。
 //
 // 规则（与 admin 侧 handler.parsePopulate 逐条一致，见 §10.2）：
@@ -195,6 +237,85 @@ func wrappedValueOf(v repository.JSONBValue) repository.JSONBValue {
 	return nil
 }
 
+// populateKindOf 按 field_type 决定 populate 的展开类别；返回 "" = 不展开（调用方必须 continue）。
+//
+// 铁律（共享知识第 17 条）：未登记的字段类型绝不能进展开路径 —— 否则 text 字段里合法
+// 出现的 UUID 也会被当引用去查库，既浪费 SQL 又引入误解析。
+//
+// 与 admin 侧 internal/service/media_ref.go 的 populateKindOf 逐条一致（v1.8.0 起
+// relation 与 media 共用同一个分派表，不再有 isPopulatedRelation 里的硬判）。
+func populateKindOf(fieldType string) string {
+	switch fieldType {
+	case "relation":
+		return "relation"
+	case "media":
+		return "media"
+	}
+	return ""
+}
+
+// extractAssetIDs 从 entry_values.value 里取 media 的 asset id 序列。
+//
+// 落库形态（写侧只落这一种）：{"asset_ids":["<uuid>", …]}。
+// 读侧兼容带壳的历史 / 手工数据，三种形态与 admin 侧 mediaAssetIDsOf **逐条一致**：
+//
+//  1. {"asset_ids":["a","b"]}              ← 主路径
+//  2. {"value":{"asset_ids":["a","b"]}}    ← 带壳对象
+//  3. {"value":"{\"asset_ids\":[\"a\"]}"}  ← 带壳 JSON 字符串
+//
+// 形态不符（无 asset_ids / 非数组 / 非法 JSON / 元素非字符串 / id 非法 UUID）逐项跳过，
+// 不报错、不 panic（脏数据不 500）。
+// 返回顺序 = asset_ids 写入顺序；不去重不改序（去重在组装期按 field 做）。
+// 无有效 id 时返回 nil（调用方据此不发 SQL、不写该 field 键）。
+func extractAssetIDs(v repository.JSONBValue) []uuid.UUID {
+	if len(v) == 0 {
+		return nil
+	}
+
+	raw, ok := v["asset_ids"]
+	if !ok {
+		// 主路径没有 asset_ids 时再看 {"value": …} 外壳（对象 / JSON 字符串两种形态）
+		inner := wrappedValueOf(v)
+		if inner == nil {
+			return nil
+		}
+		raw, ok = inner["asset_ids"]
+		if !ok {
+			return nil
+		}
+	}
+
+	arr, ok := raw.([]interface{})
+	if !ok {
+		return nil
+	}
+
+	ids := make([]uuid.UUID, 0, len(arr))
+	for _, item := range arr {
+		s, ok := item.(string)
+		if !ok {
+			continue // 元素非字符串（数字 / null / 对象）→ 跳过
+		}
+		id, err := uuid.Parse(strings.TrimSpace(s))
+		if err != nil {
+			continue // id 非法 UUID → 跳过
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
+}
+
+// ExtractAssetIDs 是 extractAssetIDs 的导出入口，供 graphql 包（media 字段解析）复用。
+//
+// 落库形态的兼容逻辑**只能有一份实现**（同 ExtractRefs 的既有做法）：graphql 侧不得
+// 再写第二份 asset_ids 解析，否则两端/两层的形态容错会分叉。
+func ExtractAssetIDs(v repository.JSONBValue) []uuid.UUID {
+	return extractAssetIDs(v)
+}
+
 // populateFieldSet 把 populate 名单转成集合（名字白名单与上限已在 ParsePopulate 校验过）。
 func populateFieldSet(populate []string) map[string]struct{} {
 	wanted := make(map[string]struct{}, len(populate))
@@ -207,86 +328,133 @@ func populateFieldSet(populate []string) map[string]struct{} {
 	return wanted
 }
 
-// isPopulatedRelation 该字段值是否属于 populate 点名的 relation 字段。
+// populateKindOfValue 该字段值是否属于 populate 点名的字段；返回展开类别（"" = 不展开）。
 //
-// 只有 relation 字段才有"裸 refs → 摘要数组"的改写；名字合法但该字段不是 relation
-// （或该条目没有这个字段值）时静默无操作（§10.2 / §3.1）。
-func isPopulatedRelation(v repository.EntryValue, wanted map[string]struct{}) bool {
-	if v.Field.Name == "" || v.Field.FieldType != "relation" {
-		return false
+// v1.8.0：原先的 isPopulatedRelation 把 `FieldType != "relation"` 硬判在函数里，
+// media 加进来后改成分派表（共享知识第 17 条）：
+//   - 先看 populateKindOf（未登记类型返回 ""，**必须跳过**）；
+//   - 再看字段名是否在 populate 名单里。
+//
+// 名字合法但该字段既不是 relation 也不是 media（或该条目没有这个字段值）时返回 ""
+// → 调用方不写该键（不改响应，§3.1 / AC1）。
+func populateKindOfValue(v repository.EntryValue, wanted map[string]struct{}) string {
+	if v.Field.Name == "" {
+		return ""
 	}
-	_, ok := wanted[v.Field.Name]
-	return ok
+	kind := populateKindOf(v.Field.FieldType)
+	if kind == "" {
+		return ""
+	}
+	if _, ok := wanted[v.Field.Name]; !ok {
+		return ""
+	}
+	return kind
 }
 
-// collectPopulateRefIDs 从整页 entries 里收集 populate 点名字段的 ref ID（去重、保序）。
+// collectPopulateIDs 从整页 entries 里收集 populate 点名字段的 ID（去重、保序，双路）。
 //
-//   - 只看 relation 字段（Field 由 repository 的 Preload 带出 FieldType）；
-//   - ref 的 id 不是 UUID（脏数据 / 旧数据）→ 跳过，不报错；
-//   - 去重：同一个被引用条目在多条条目里出现时只解析一次（AC3：SQL 条数与 ref 数无关）；
-//   - populate 为空 / 整页无 ref → 返回 nil，调用方据此**不发 SQL**。
-func collectPopulateRefIDs(entries []repository.Entry, populate []string) []uuid.UUID {
+//   - 按 populateKindOfValue 分派：relation 收 ref id、media 收 asset id；
+//   - 两条路的 id 各自去重（同一个目标在多条条目里出现时只解析一次 → SQL 条数与目标数无关）；
+//   - 非 UUID 的脏数据逐项跳过，不报错（U3）；
+//   - populate 为空 / 整页无目标 → 两条路都返回 nil，调用方据此**两路都不发 SQL**。
+//
+// 返回值顺序 = 首次出现的顺序（摘要数组的顺序另由 applyPopulate 按字段内写入顺序重排）。
+func collectPopulateIDs(entries []repository.Entry, populate []string) ([]uuid.UUID, []uuid.UUID) {
 	if len(populate) == 0 || len(entries) == 0 {
-		return nil
+		return nil, nil
 	}
 	wanted := populateFieldSet(populate)
 
-	ids := make([]uuid.UUID, 0, 8)
-	seen := make(map[uuid.UUID]struct{}, 8)
+	entryIDs := make([]uuid.UUID, 0, 8)
+	seenEntry := make(map[uuid.UUID]struct{}, 8)
+	assetIDs := make([]uuid.UUID, 0, 8)
+	seenAsset := make(map[uuid.UUID]struct{}, 8)
+
 	for i := range entries {
 		for _, v := range entries[i].Values {
-			if !isPopulatedRelation(v, wanted) {
-				continue
-			}
-			for _, ref := range extractRefs(v.Value) {
-				id, err := uuid.Parse(ref.ID)
-				if err != nil {
-					continue
+			switch populateKindOfValue(v, wanted) {
+			case "relation":
+				for _, ref := range extractRefs(v.Value) {
+					id, err := uuid.Parse(ref.ID)
+					if err != nil {
+						continue // ref 的 id 不是 UUID（脏数据 / 旧数据）→ 跳过
+					}
+					if _, dup := seenEntry[id]; dup {
+						continue
+					}
+					seenEntry[id] = struct{}{}
+					entryIDs = append(entryIDs, id)
 				}
-				if _, dup := seen[id]; dup {
-					continue
+			case "media":
+				for _, id := range extractAssetIDs(v.Value) {
+					if _, dup := seenAsset[id]; dup {
+						continue
+					}
+					seenAsset[id] = struct{}{}
+					assetIDs = append(assetIDs, id)
 				}
-				seen[id] = struct{}{}
-				ids = append(ids, id)
 			}
 		}
 	}
-	if len(ids) == 0 {
-		return nil
+
+	if len(entryIDs) == 0 {
+		entryIDs = nil
 	}
-	return ids
+	if len(assetIDs) == 0 {
+		assetIDs = nil
+	}
+	return entryIDs, assetIDs
 }
 
-// resolveForEntries 收集整页 ref → **一次**批量解析被引用条目摘要（RequirePublished=true）。
+// resolveForEntries 收集整页目标 → **每路各一次**批量解析（relation 摘要 / media 资源）。
 //
-//   - 无 ref → (nil, nil)，**不发 SQL**（AC3：不传 populate 的路径 SQL 条数完全不变）；
-//   - 去重后的目标数 > maxPopulateRefs → ErrPopulateTooManyRefs（main.go 映射 400，不静默截断）；
-//   - 1 条 SQL，与 ref 数量无关（AC5）；
-//   - 跨站 / draft / 软删 / 不存在的条目不会出现在返回的 map 里（R7②）。
-func (s *EntryService) resolveForEntries(ctx context.Context, siteID uuid.UUID, entries []repository.Entry, populate []string) (map[uuid.UUID]ResolvedRef, error) {
-	ids := collectPopulateRefIDs(entries, populate)
-	if len(ids) == 0 {
-		return nil, nil
+//   - 两路都为空 → (nil, nil, nil)，**两路都不发 SQL**（R2：不传 populate 的 SQL 条数不变）；
+//   - 只有其中一路非空 → 只发那一路的 1 条 SQL（另一路 0 SQL）；
+//   - 去重后**合并计数** > maxPopulateRefs → ErrPopulateTooManyRefs
+//     （main.go 映射 400；合并计数，不放松 DoS 上限，共享知识第 17 条）；
+//   - relation 走 ResolveEntryRefs（带 `status='published'`），media 走 ResolveAssets
+//     （带 `site_id` + `deleted_time IS NULL`）—— 隔离谓词只在 repository 的各唯一入口拼；
+//   - 跨站 / draft / 软删 / 不存在的目标不会出现在返回的 map 里（R7②）。
+func (s *EntryService) resolveForEntries(ctx context.Context, siteID uuid.UUID, entries []repository.Entry, populate []string) (map[uuid.UUID]ResolvedRef, map[uuid.UUID]ResolvedAsset, error) {
+	entryIDs, assetIDs := collectPopulateIDs(entries, populate)
+	total := len(entryIDs) + len(assetIDs)
+	if total == 0 {
+		return nil, nil, nil
 	}
-	if len(ids) > maxPopulateRefs {
-		return nil, fmt.Errorf("%w: max %d, got %d", ErrPopulateTooManyRefs, maxPopulateRefs, len(ids))
+	if total > maxPopulateRefs {
+		return nil, nil, fmt.Errorf("%w: max %d, got %d", ErrPopulateTooManyRefs, maxPopulateRefs, total)
 	}
 
-	rows, err := s.entryRepo.ResolveEntryRefs(ctx, siteID, ids, true)
-	if err != nil {
-		return nil, fmt.Errorf("resolve relation refs failed: %w", err)
-	}
-
-	summaries := make(map[uuid.UUID]ResolvedRef, len(rows))
-	for _, row := range rows {
-		summaries[row.ID] = ResolvedRef{
-			ID:         row.ID,
-			SchemaSlug: row.SchemaSlug,
-			Title:      row.Title,
-			Slug:       row.Slug,
+	var summaries map[uuid.UUID]ResolvedRef
+	if len(entryIDs) > 0 {
+		rows, err := s.entryRepo.ResolveEntryRefs(ctx, siteID, entryIDs, true)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve relation refs failed: %w", err)
+		}
+		summaries = make(map[uuid.UUID]ResolvedRef, len(rows))
+		for _, row := range rows {
+			summaries[row.ID] = ResolvedRef{
+				ID:         row.ID,
+				SchemaSlug: row.SchemaSlug,
+				Title:      row.Title,
+				Slug:       row.Slug,
+			}
 		}
 	}
-	return summaries, nil
+
+	var assets map[uuid.UUID]ResolvedAsset
+	if len(assetIDs) > 0 {
+		rows, err := s.assetRepo.ResolveAssets(ctx, siteID, assetIDs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve media assets failed: %w", err)
+		}
+		assets = make(map[uuid.UUID]ResolvedAsset, len(rows))
+		for _, row := range rows {
+			assets[row.ID] = resolvedAssetOf(row)
+		}
+	}
+
+	return summaries, assets, nil
 }
 
 // buildResolvedRefs 把一组 ref 目标换成摘要数组（解析不到就静默跳过）。
@@ -309,18 +477,45 @@ func buildResolvedRefs(targets []RefTarget, summaries map[uuid.UUID]ResolvedRef)
 	return out
 }
 
-// applyPopulate 把 populate 点名的 relation 字段**就地**改写成引用摘要数组。
+// buildResolvedAssets 把一组 asset id 换成摘要数组（解析不到就静默跳过）。
 //
-// 规则（§3.1 / §10.2）：
-//  1. 只动请求里点名的字段；未点名的 relation 字段保持裸 refs（现状，AC1 的兼容基础）；
-//  2. 点名字段一律变成数组：无 ref / 全部解析不到 → `[]`（不是 null、不是 {"refs":[]}）；
-//  3. 数组顺序 = refs 写入顺序，与 SQL 返回顺序无关（共享知识第 7 条）；
+// 与 buildResolvedRefs 同构，规则逐条对齐：
+//   - 返回值**恒为非 nil 切片**：无 id / 全部解析失败都编码成 `[]`，不是 `null`
+//     （AC5 的 media 等价形态：asset 已被删 → 该字段是 `[]`）；
+//   - 顺序 = asset_ids 写入顺序（共享知识第 7 条）；
+//   - 同一 field 内重复 id 只保留第一次出现（共享知识第 16/20 条的计数口径）；
+//   - 跨站 / 软删 / 不存在的 id 静默跳过。
+func buildResolvedAssets(ids []uuid.UUID, assets map[uuid.UUID]ResolvedAsset) []ResolvedAsset {
+	out := make([]ResolvedAsset, 0, len(ids))
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue // 同字段内重复 id 只保留第一次
+		}
+		seen[id] = struct{}{}
+		asset, ok := assets[id]
+		if !ok {
+			continue // 跨站 / 软删 / 不存在 → 静默跳过
+		}
+		out = append(out, asset)
+	}
+	return out
+}
+
+// applyPopulate 把 populate 点名的字段**就地**改写成摘要数组（relation / media 分派）。
+//
+// 规则（§3.1 / §7.2）：
+//  1. 只动请求里点名的字段；未点名的 relation / media 字段保持原值（AC1 的兼容基础）；
+//  2. 点名字段一律变成数组：relation 给 `[ResolvedRef]`、media 给 `[ResolvedAsset]`；
+//     无引用 / 全部解析不到 → `[]`（不是 null、不是裸 refs、不是裸 asset_ids）；
+//  3. 数组顺序 = 写入顺序（relation 按 refs、media 按 asset_ids），与 SQL 返回顺序无关；
 //  4. 解析失败（跨站 / draft / 软删 / 不存在）静默跳过（R7②）；
-//  5. 名字合法但该条目没有这个字段值、或该字段不是 relation → 不改响应（不写 null）。
+//  5. 名字合法但该条目没有这个字段值、或该字段类型未登记（populateKindOf 返回 ""）
+//     → 不改响应（不写 null）。
 //
 // items 与 entries 必须按下标一一对应（ListBySlug 的 items[i] 由 entries[i] 扁平化而来）；
 // items[i].Fields 是 map，就地改写会让调用方已经拿到的 EntryItem 一并生效。
-func applyPopulate(items []EntryItem, entries []repository.Entry, populate []string, summaries map[uuid.UUID]ResolvedRef) {
+func applyPopulate(items []EntryItem, entries []repository.Entry, populate []string, summaries map[uuid.UUID]ResolvedRef, assets map[uuid.UUID]ResolvedAsset) {
 	if len(populate) == 0 || len(items) == 0 {
 		return
 	}
@@ -335,10 +530,12 @@ func applyPopulate(items []EntryItem, entries []repository.Entry, populate []str
 			continue
 		}
 		for _, v := range entries[i].Values {
-			if !isPopulatedRelation(v, wanted) {
-				continue
+			switch populateKindOfValue(v, wanted) {
+			case "relation":
+				fields[v.Field.Name] = buildResolvedRefs(extractRefs(v.Value), summaries)
+			case "media":
+				fields[v.Field.Name] = buildResolvedAssets(extractAssetIDs(v.Value), assets)
 			}
-			fields[v.Field.Name] = buildResolvedRefs(extractRefs(v.Value), summaries)
 		}
 	}
 }

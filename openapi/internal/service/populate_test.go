@@ -18,10 +18,10 @@ import (
 // ⚠️ ParsePopulate 的解析用例已在 populate_parse_test.go（T01 交付），本文件**不重复声明**
 // TestParsePopulate / TestExtractRefs 等，只覆盖 T05 新增的部分：
 //   - applyPopulate 组装（两种落库形态、空 → []、未命中跳过、未点名字段不动）
-//   - collectPopulateRefIDs（去重 / 保序 / 只收点名的 relation 字段）
+//   - collectPopulateIDs（去重 / 保序 / 只收点名的 relation 字段；v1.8.0 起双路返回）
 //   - PopulateHash canonical（{a,b} == {b,a}、空 → ""）
 //   - 缓存 key 的 `:p=<hash>` 段（空 hash 不加段 → 与 v1.6.11 完全一致）
-//   - resolveForEntries 的两个早退分支（无 ref 不发 SQL / 超限 400）
+//   - resolveForEntries 的两个早退分支（无目标不发 SQL / 超限 400，两路合并计数）
 //
 // 跨站隔离 / status 过滤靠 repository 侧的 SQL 字面量断言 + 联调（共享知识第 11 条）。
 
@@ -164,7 +164,7 @@ func TestApplyPopulateAssembly(t *testing.T) {
 			entry := repository.Entry{ID: uuid.New(), Values: tc.values}
 			items := []EntryItem{flattenEntry(entry)}
 
-			applyPopulate(items, []repository.Entry{entry}, tc.populate, summaries)
+			applyPopulate(items, []repository.Entry{entry}, tc.populate, summaries, nil)
 
 			for key, want := range tc.check {
 				got, exists := items[0].Fields[key]
@@ -189,7 +189,7 @@ func TestApplyPopulateKeepsEmptySliceNonNull(t *testing.T) {
 	}
 	items := []EntryItem{flattenEntry(entry)}
 
-	applyPopulate(items, []repository.Entry{entry}, []string{"author"}, nil)
+	applyPopulate(items, []repository.Entry{entry}, []string{"author"}, nil, nil)
 
 	refs, ok := items[0].Fields["author"].([]ResolvedRef)
 	if !ok {
@@ -213,7 +213,7 @@ func TestApplyPopulateNoPopulateIsNoop(t *testing.T) {
 	items := []EntryItem{flattenEntry(entry)}
 	before := items[0].Fields["author"]
 
-	applyPopulate(items, []repository.Entry{entry}, nil, nil)
+	applyPopulate(items, []repository.Entry{entry}, nil, nil, nil)
 
 	if !reflect.DeepEqual(items[0].Fields["author"], before) {
 		t.Error("populate 为空时不应改写 fields")
@@ -239,7 +239,7 @@ func TestApplyPopulateMultiEntryIndexing(t *testing.T) {
 		items[i] = flattenEntry(entries[i])
 	}
 
-	applyPopulate(items, entries, []string{"author"}, summaries)
+	applyPopulate(items, entries, []string{"author"}, summaries, nil)
 
 	for i, wantID := range []uuid.UUID{idA, idB} {
 		refs, ok := items[i].Fields["author"].([]ResolvedRef)
@@ -282,10 +282,13 @@ func TestCollectPopulateRefIDs(t *testing.T) {
 		}},
 	}
 
-	got := collectPopulateRefIDs(entries, []string{"author"})
+	got, assetIDs := collectPopulateIDs(entries, []string{"author"})
 	want := []uuid.UUID{idB, idA, idC}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("collectPopulateRefIDs = %v, want %v（保序 + 去重 + 只收点名 relation 字段）", got, want)
+		t.Errorf("collectPopulateIDs(entries) = %v, want %v（保序 + 去重 + 只收点名 relation 字段）", got, want)
+	}
+	if assetIDs != nil {
+		t.Errorf("整页没有 media 字段时 asset id 路应为 nil，实际 %v", assetIDs)
 	}
 }
 
@@ -316,8 +319,12 @@ func TestCollectPopulateRefIDsEmptyCases(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := collectPopulateRefIDs(tc.entries, tc.populate); got != nil {
-				t.Errorf("collectPopulateRefIDs = %v, want nil", got)
+			gotEntries, gotAssets := collectPopulateIDs(tc.entries, tc.populate)
+			if gotEntries != nil {
+				t.Errorf("collectPopulateIDs entry 路 = %v, want nil", gotEntries)
+			}
+			if gotAssets != nil {
+				t.Errorf("collectPopulateIDs asset 路 = %v, want nil", gotAssets)
 			}
 		})
 	}
@@ -331,12 +338,15 @@ func TestResolveForEntriesSkipsSQLWhenNoRefs(t *testing.T) {
 		{ID: uuid.New(), Values: []repository.EntryValue{textValue("title", "无 relation")}},
 	}
 
-	got, err := svc.resolveForEntries(context.Background(), uuid.New(), entries, []string{"author"})
+	got, assets, err := svc.resolveForEntries(context.Background(), uuid.New(), entries, []string{"author"})
 	if err != nil {
 		t.Fatalf("resolveForEntries 返回错误: %v", err)
 	}
 	if got != nil {
 		t.Errorf("无 ref 时应返回 nil map，实际 %#v", got)
+	}
+	if assets != nil {
+		t.Errorf("无 media id 时应返回 nil map，实际 %#v", assets)
 	}
 }
 
@@ -352,7 +362,7 @@ func TestResolveForEntriesTooManyRefs(t *testing.T) {
 		{ID: uuid.New(), Values: []repository.EntryValue{relationValue("author", refsValue(items...))}},
 	}
 
-	_, err := svc.resolveForEntries(context.Background(), uuid.New(), entries, []string{"author"})
+	_, _, err := svc.resolveForEntries(context.Background(), uuid.New(), entries, []string{"author"})
 	if err == nil {
 		t.Fatal("ref 数超限时应返回错误")
 	}

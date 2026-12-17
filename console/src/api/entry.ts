@@ -26,13 +26,21 @@ export interface Entry {
   updated_time: string
   values?: Record<string, any>
   /**
-   * populate 的关联条目摘要（后端 `model/entry_dto.go` 的 `json:"_resolved,omitempty"`）。
+   * populate 的关联摘要（后端 `model/entry_dto.go` 的 `json:"_resolved,omitempty"`）。
    *
-   * 契约（v1.7.0 起收紧）：`map[fieldName][]EntryOptionItem`，与 options 接口同款摘要
-   * （`{id, schema_id, schema_name, title, updated_at}`），数组顺序与字段值里的 refs 一致；
-   * **不是**完整 Entry。未传 `?populate=` 或解析不到引用时该键不出现（undefined）。
+   * 契约（v1.7.0 起收紧，v1.8.0 扩展到 media）：
+   * - relation 字段 → `EntryResolvedItem[]`（与 options 接口同款摘要
+   *   `{id, schema_id, schema_name, title, updated_at}`）；
+   * - media 字段 → `EntryResolvedAsset[]`（`AssetSummaryItem`：`{id, type, name, …}`）。
+   *
+   * 两者共用一个命名空间，值**恒为数组**（media 单选也是 1 元素数组，共享知识第 18 条），
+   * 数组顺序与字段值里的 refs / asset_ids 一致；**不是**完整 Entry。
+   * 未传 `?populate=` 或解析不到引用时该键不出现（undefined）。
+   *
+   * ⚠️ 类型是联合：按 `field.field_type` 用 `resolvedRelations()` / `resolvedAssets()` 取，
+   * **不要**直接下标取值再当某一种用（会拿到另一种的字段）。
    */
-  _resolved?: Record<string, EntryResolvedItem[]>
+  _resolved?: Record<string, EntryResolvedValue>
 }
 
 export interface EntryVersion {
@@ -226,6 +234,83 @@ export interface EntryOptionItem {
  * 交给 `setRelationLabel`，标签缓存的键（`${schema_id}:${entry_id}`）与读取方零改动。
  */
 export type EntryResolvedItem = EntryOptionItem
+
+/**
+ * media 字段 populate 后的资源摘要（后端 `model.AssetSummaryItem`，v1.8.0）。
+ *
+ * 字段与后端 DTO 逐条对应：`id / type / name / original_name / url / thumbnail_url /
+ * mime_type / width / height / alt / title`。`url` 直接用上传时落库的绝对地址，
+ * 读侧不重拼；`thumbnail_url` 仅图片类资源有值，缺省时前端自行回落到 `url`。
+ *
+ * 注意后端字段名是 `original_name`（不是 filename）—— 摘要的「文件名」用它。
+ */
+export interface EntryResolvedAsset {
+  id: string
+  /** asset.type（image / video / audio / document / file） */
+  type: string
+  /** 资源显示名（用户在媒体库改过的名字） */
+  name: string
+  /** 原始文件名（上传时） */
+  original_name?: string
+  url: string
+  thumbnail_url?: string
+  mime_type: string
+  size?: number
+  width?: number
+  height?: number
+  alt?: string
+  title?: string
+}
+
+/**
+ * `_resolved[fieldName]` 的值类型：relation → `EntryResolvedItem[]`；media → `EntryResolvedAsset[]`。
+ * 两者**恒为数组**（media 单选也是 1 元素数组）。
+ */
+export type EntryResolvedValue = EntryResolvedItem[] | EntryResolvedAsset[]
+
+/** 可携带 `_resolved` 的最小形状（`Entry` 与 `getEntry` 的返回值都满足） */
+type ResolvedCarrier = { _resolved?: Record<string, EntryResolvedValue> } | null | undefined
+
+/**
+ * 取 relation 字段的 `_resolved[fieldName]`。
+ *
+ * 返回 `undefined`（而不是空数组）表示「该字段没有已解析摘要」—— 调用方据此决定是否回退
+ * 到 `options?ids=` 回查，同时保持 prop 身份稳定（避免每帧新数组触发无谓的 watcher）。
+ *
+ * @param entry 条目（列表项或详情）
+ * @param fieldName 字段名
+ * @returns 校验过的条目摘要数组，或 undefined
+ */
+export function resolvedRelations(
+  entry: ResolvedCarrier,
+  fieldName: string,
+): EntryResolvedItem[] | undefined {
+  const raw = entry?._resolved?.[fieldName]
+  if (!Array.isArray(raw)) return undefined
+  const list = (raw as EntryResolvedItem[]).filter((item) => Boolean(item?.id))
+  return list.length > 0 ? list : undefined
+}
+
+/**
+ * 取 media 字段的 `_resolved[fieldName]`（`AssetSummaryItem[]`）。
+ *
+ * 返回 `undefined`（而不是空数组）表示「没有已解析摘要」。⚠️ **不要**用
+ * `resolved?.length` 去判断「是否需要回退请求」—— asset 被删时 `_resolved` 为空是**合法结果**，
+ * 用长度判断会误触发 `/assets?ids=` 回查（违反 AC9）。回退判据只看「是否已请求过 populate」。
+ *
+ * @param entry 条目（列表项或详情）
+ * @param fieldName 字段名
+ * @returns 校验过的资源摘要数组，或 undefined
+ */
+export function resolvedAssets(
+  entry: ResolvedCarrier,
+  fieldName: string,
+): EntryResolvedAsset[] | undefined {
+  const raw = entry?._resolved?.[fieldName]
+  if (!Array.isArray(raw)) return undefined
+  const list = (raw as EntryResolvedAsset[]).filter((item) => Boolean(item?.id))
+  return list.length > 0 ? list : undefined
+}
 
 export interface EntryOptionsParams {
   /** 搜索模式必填（可逗号分隔多个 schema id）；ids 模式下可省略 */

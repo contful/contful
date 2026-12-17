@@ -106,7 +106,7 @@ func TestApplyPopulateDropsRawRefsFromWire(t *testing.T) {
 			summaries := map[uuid.UUID]ResolvedRef{
 				idResolved: {ID: idResolved, SchemaSlug: "author", Title: "张三", Slug: "zhang-san"},
 			}
-			applyPopulate(items, []repository.Entry{entry}, []string{"author"}, summaries)
+			applyPopulate(items, []repository.Entry{entry}, []string{"author"}, summaries, nil)
 
 			wire := marshalItem(t, items[0])
 			if strings.Contains(wire, `"refs"`) {
@@ -151,7 +151,7 @@ func TestApplyPopulateKeepsUnnamedRelationFieldOnWire(t *testing.T) {
 		idA: {ID: idA, SchemaSlug: "author", Title: "张三", Slug: "zhang-san"},
 		idB: {ID: idB, SchemaSlug: "tag", Title: "技术", Slug: "tech"},
 	}
-	applyPopulate(items, []repository.Entry{entry}, []string{"author"}, summaries)
+	applyPopulate(items, []repository.Entry{entry}, []string{"author"}, summaries, nil)
 
 	wire := marshalItem(t, items[0])
 	if !strings.Contains(wire, `"schema_slug":"author"`) {
@@ -178,7 +178,7 @@ func TestApplyPopulateNoRefsSerializesAsEmptyArray(t *testing.T) {
 	}
 	items := []EntryItem{flattenEntry(entry)}
 
-	applyPopulate(items, []repository.Entry{entry}, []string{"author"}, nil) // 摘要 map 为空 → 全解析不到
+	applyPopulate(items, []repository.Entry{entry}, []string{"author"}, nil, nil) // 摘要 map 为空 → 全解析不到
 
 	wire := marshalItem(t, items[0])
 	if !strings.Contains(wire, `"author":[]`) {

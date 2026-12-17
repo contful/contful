@@ -25,6 +25,7 @@ import {
   CheckboxGroup,
   Radio,
   RadioGroup,
+  InputNumber,
 } from 'tdesign-vue-next'
 import {
   getContentSchema,
@@ -33,12 +34,14 @@ import {
   createField,
   updateField,
   deleteField,
+  mediaConfigOf,
   type ContentSchema,
   type Field,
   type FieldCreate,
   type FieldUpdate,
   FIELD_TYPES,
 } from '@/api/schema'
+import { ASSET_TYPES } from '@/api/asset'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -79,6 +82,26 @@ const loadSchemaList = async () => {
   } catch {
     // 静默失败，不影响主流程
   }
+}
+
+// ── media 字段配置（v1.8.0）────────────────────────────────────────────────────
+// 三个键：multiple / asset_types / max_count（后端 MediaConfig）。
+// UI 数据挂在 formData 上（与 relation_* 同一套模式），提交时组装进 config.media。
+
+/** 允许的资源类型选项（值 = asset.type，标签走 i18n） */
+const mediaAssetTypeOptions = computed(() =>
+  ASSET_TYPES.map((type) => ({
+    value: type as string,
+    label: t(`mediaInput.assetTypes.${type}`),
+  })),
+)
+
+/** 把 media 配置回填到 formData 的 UI 字段上（仅 media 类型字段用） */
+const fillMediaUiState = (field: Field | null) => {
+  const cfg = mediaConfigOf(field?.config ?? null)
+  ;(formData.value as any).media_multiple = cfg.multiple
+  ;(formData.value as any).media_asset_types = [...cfg.asset_types]
+  ;(formData.value as any).media_max_count = cfg.max_count > 0 ? cfg.max_count : undefined
 }
 
 // 枚举选项输入
@@ -172,6 +195,8 @@ const openCreateDialog = () => {
   // 重置关联字段 UI 数据
   ;(formData.value as any).relation_target_schemas = []
   ;(formData.value as any).relation_multiple = false
+  // 重置 media 字段 UI 数据（零值 = 单选 / 不限类型 / 不限数量）
+  fillMediaUiState(null)
   loadSchemaList()
   dialogVisible.value = true
 }
@@ -192,6 +217,8 @@ const openEditDialog = (field: Field) => {
   // 从 config.relation 恢复关联字段 UI 数据
   ;(formData.value as any).relation_target_schemas = field.config?.relation?.target_schemas || []
   ;(formData.value as any).relation_multiple = field.config?.relation?.multiple ?? false
+  // 从 config.media 恢复 media 字段 UI 数据（宽容解析，脏 config 不报错）
+  fillMediaUiState(field)
   loadSchemaList()
   dialogVisible.value = true
 }
@@ -209,6 +236,23 @@ const submitForm = async () => {
           multiple: fd.relation_multiple ?? false,
         },
       }
+    }
+    // 当字段类型为 media 时，将 UI 数据转为 config.media（v1.8.0）
+    // 契约：{ multiple: bool, asset_types?: string[], max_count?: int }
+    //   - asset_types 恒为数组（空数组 = 不限类型，与后端 mediaConfigOf 的零值一致）；
+    //   - max_count 只在 >0 时写，避免给后端塞一个无意义的 0（P0 也不读它）。
+    if (formData.value.field_type === 'media') {
+      const fd = formData.value as any
+      const assetTypes: string[] = Array.isArray(fd.media_asset_types) ? fd.media_asset_types : []
+      const maxCount = Number(fd.media_max_count)
+      const media: Record<string, any> = {
+        multiple: fd.media_multiple === true,
+        asset_types: assetTypes,
+      }
+      if (Number.isFinite(maxCount) && maxCount > 0) {
+        media.max_count = Math.trunc(maxCount)
+      }
+      formData.value.config = { media }
     }
     if (isEditing.value) {
       await updateField(contentTypeId, editingId.value, formData.value as FieldUpdate)
@@ -459,6 +503,61 @@ watch(() => route.params.id, () => {
             <Radio :value="false">{{ t('fields.singleSelect') }}</Radio>
             <Radio :value="true">{{ t('fields.multiSelect') }}</Radio>
           </RadioGroup>
+        </FormItem>
+
+        <!-- media 字段配置（仅 media 类型，v1.8.0） -->
+        <FormItem
+          v-if="formData.field_type === 'media'"
+          :label="t('fields.mediaMultiple')"
+        >
+          <RadioGroup v-model="(formData as any).media_multiple">
+            <Radio :value="false">{{ t('fields.singleSelect') }}</Radio>
+            <Radio :value="true">{{ t('fields.multiSelect') }}</Radio>
+          </RadioGroup>
+          <template #help>
+            <span style="color: var(--td-text-color-secondary); font-size: 12px">
+              {{ t('fields.mediaMultipleHint') }}
+            </span>
+          </template>
+        </FormItem>
+
+        <FormItem
+          v-if="formData.field_type === 'media'"
+          :label="t('fields.mediaAssetTypes')"
+        >
+          <CheckboxGroup v-model="(formData as any).media_asset_types">
+            <Checkbox
+              v-for="opt in mediaAssetTypeOptions"
+              :key="opt.value"
+              :value="opt.value"
+              :label="opt.label"
+            />
+          </CheckboxGroup>
+          <template #help>
+            <span style="color: var(--td-text-color-secondary); font-size: 12px">
+              {{ t('fields.mediaAssetTypesHint') }}
+            </span>
+          </template>
+        </FormItem>
+
+        <FormItem
+          v-if="formData.field_type === 'media'"
+          :label="t('fields.mediaMaxCount')"
+        >
+          <InputNumber
+            v-model="(formData as any).media_max_count"
+            :min="1"
+            :max="99"
+            :disabled="!(formData as any).media_multiple"
+            theme="normal"
+            :placeholder="t('fields.mediaMaxCountPlaceholder')"
+            style="width: 160px"
+          />
+          <template #help>
+            <span style="color: var(--td-text-color-secondary); font-size: 12px">
+              {{ t('fields.mediaMaxCountHint') }}
+            </span>
+          </template>
         </FormItem>
       </Form>
 

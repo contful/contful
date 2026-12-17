@@ -24,17 +24,20 @@ var ErrEntryNotFound = errors.New("entry not found")
 
 // EntryService Open API 内容读取服务
 type EntryService struct {
-	entryRepo  *repository.EntryRepository
-	csRepo     *repository.ContentSchemaRepository
-	cacheSvc   *CacheService
+	entryRepo *repository.EntryRepository
+	csRepo    *repository.ContentSchemaRepository
+	cacheSvc  *CacheService
+	// assetRepo 媒体资源读取路径（v1.8.0 media 字段 populate / GraphQL Asset 的唯一来源）。
+	assetRepo *repository.AssetRepository
 }
 
 // NewEntryService 创建 EntryService
-func NewEntryService(entryRepo *repository.EntryRepository, csRepo *repository.ContentSchemaRepository, cacheSvc *CacheService) *EntryService {
+func NewEntryService(entryRepo *repository.EntryRepository, csRepo *repository.ContentSchemaRepository, cacheSvc *CacheService, assetRepo *repository.AssetRepository) *EntryService {
 	return &EntryService{
 		entryRepo: entryRepo,
 		csRepo:    csRepo,
 		cacheSvc:  cacheSvc,
+		assetRepo: assetRepo,
 	}
 }
 
@@ -108,11 +111,11 @@ func (s *EntryService) ListBySlug(ctx context.Context, siteID uuid.UUID, slug st
 
 	// 4.5 populate：整页一次批量解析 + 就地改写 fields.<name>（不传 populate 时完全跳过）
 	if len(populate) > 0 {
-		summaries, err := s.resolveForEntries(ctx, siteID, entries, populate)
+		summaries, assets, err := s.resolveForEntries(ctx, siteID, entries, populate)
 		if err != nil {
 			return nil, err
 		}
-		applyPopulate(items, entries, populate, summaries)
+		applyPopulate(items, entries, populate, summaries, assets)
 	}
 
 	resp := &EntryListResponse{
@@ -163,11 +166,11 @@ func (s *EntryService) GetByID(ctx context.Context, siteID uuid.UUID, slug strin
 	entries := []repository.Entry{*entry}
 	items := []EntryItem{flattenEntry(*entry)}
 	if len(populate) > 0 {
-		summaries, err := s.resolveForEntries(ctx, siteID, entries, populate)
+		summaries, assets, err := s.resolveForEntries(ctx, siteID, entries, populate)
 		if err != nil {
 			return nil, err
 		}
-		applyPopulate(items, entries, populate, summaries)
+		applyPopulate(items, entries, populate, summaries, assets)
 	}
 
 	item := items[0]

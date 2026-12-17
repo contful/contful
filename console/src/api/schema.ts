@@ -39,6 +39,12 @@ export interface Field {
   updated_time: string
 }
 
+/**
+ * 字段类型（与后端白名单 `model.AllowedFieldTypes` 逐条一致 —— 唯一事实源在 Go 侧）。
+ *
+ * v1.8.0：新增 `media`（P0 单选闭环）；`password` 已从白名单移除（存量字段只读不报错），
+ * 因此这里**不再**出现 password。
+ */
 export type FieldType =
   | 'text'
   | 'rich_text'
@@ -51,6 +57,7 @@ export type FieldType =
   | 'json'
   | 'enum'
   | 'relation'
+  | 'media'
 
 export const FIELD_TYPES: Record<FieldType, { labelKey: string; icon: string }> = {
   text: { labelKey: 'fieldTypes.text', icon: 'text' },
@@ -64,6 +71,79 @@ export const FIELD_TYPES: Record<FieldType, { labelKey: string; icon: string }> 
   json: { labelKey: 'fieldTypes.json', icon: 'code' },
   enum: { labelKey: 'fieldTypes.enum', icon: 'list' },
   relation: { labelKey: 'fieldTypes.relation', icon: 'share' },
+  media: { labelKey: 'fieldTypes.media', icon: 'image' },
+}
+
+/**
+ * media 字段配置（`contful_fields.config.media`，v1.8.0）。
+ *
+ * 三个键**全部可选**，缺省即零值（multiple=false / 不限类型 / 不限数量）。
+ * P0 恒按 `multiple=false` 处理：写侧硬限 1（`maxMediaAssetsP0`），写入 2 个 id 一律 400；
+ * `multiple` 与 `max_count` 存但不用，是 P1 多选的接入点（届时数据结构零迁移）。
+ */
+export interface MediaConfig {
+  /** 是否多选（P0 恒按 false 处理；为 true 时写侧仍拒绝 >1） */
+  multiple: boolean
+  /** 允许的 asset.type 白名单（空数组 / 缺省 = 不限类型） */
+  asset_types?: string[]
+  /** 最大数量（P1 生效；P0 恒为 1） */
+  max_count?: number
+}
+
+/**
+ * `?populate=` 支持的字段类型。
+ *
+ * 与 admin `populateKindOf` / openapi `populateKindOf` 的分派表一一对应：
+ * 只有列在这里的类型会被请求 populate，其余类型（text / number / …）恒不展开
+ * （否则 text 字段里合法出现的 UUID 会被当引用去查库）。
+ */
+export const POPULATE_FIELD_TYPES: readonly string[] = ['relation', 'media']
+
+/**
+ * 从字段 config 里取 media 配置（宽容解析，与 admin `mediaConfigOf` 同规则）。
+ *
+ * config 为空 / 缺 media 键 / 键形态不符 → 返回零值，不抛错（config 是历史 JSONB）。
+ *
+ * @param config 字段的 config 对象（`Field.config`）
+ * @returns 归一化后的 media 配置（asset_types 恒为数组，max_count 恒为数字）
+ */
+export function mediaConfigOf(config: Record<string, any> | null | undefined): Required<MediaConfig> {
+  const empty: Required<MediaConfig> = { multiple: false, asset_types: [], max_count: 0 }
+  if (!config) return empty
+
+  const raw = config['media']
+  if (!raw) return empty
+
+  // 历史数据可能把 config.media 存成 JSON 字符串
+  let media: Record<string, any> | null = null
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      media = parsed && typeof parsed === 'object' ? (parsed as Record<string, any>) : null
+    } catch {
+      media = null
+    }
+  } else if (typeof raw === 'object') {
+    media = raw as Record<string, any>
+  }
+  if (!media) return empty
+
+  const multiple = media['multiple'] === true
+
+  const assetTypes: string[] = []
+  const rawTypes = media['asset_types']
+  if (Array.isArray(rawTypes)) {
+    for (const item of rawTypes) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim()
+      if (trimmed) assetTypes.push(trimmed)
+    }
+  }
+
+  const rawMax = media['max_count']
+  const maxCount = typeof rawMax === 'number' && Number.isFinite(rawMax) ? Math.trunc(rawMax) : 0
+
+  return { multiple, asset_types: assetTypes, max_count: maxCount }
 }
 
 export interface ContentSchemaCreate {

@@ -238,6 +238,7 @@ func TestListFieldResolverUsesOriginalSlug(t *testing.T) {
 		repository.NewEntryRepository(db),
 		repository.NewContentSchemaRepository(db),
 		repository.NewFieldRepository(db),
+		repository.NewAssetRepository(db),
 	)
 
 	contentType := builder.buildContentTypeNamed(names.TypeName, nil)

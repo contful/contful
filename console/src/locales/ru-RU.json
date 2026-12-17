@@ -265,7 +265,14 @@
     "searchEntries": "Поиск записей...",
     "noMatch": "Совпадений не найдено",
     "selectedEntries": "Выбранные записи",
-    "relationHint": "Выберите записи для связи"
+    "relationHint": "Выберите записи для связи",
+    "mediaMultiple": "Множественные медиа",
+    "mediaMultipleHint": "Множественный выбор заработает в следующей версии; настройка сохраняется, но сейчас можно выбрать только один ресурс",
+    "mediaAssetTypes": "Разрешённые типы ресурсов",
+    "mediaAssetTypesHint": "Ничего не выбрано — разрешены все типы",
+    "mediaMaxCount": "Максимум",
+    "mediaMaxCountPlaceholder": "Только для множественного выбора",
+    "mediaMaxCountHint": "Только для множественного выбора; в этой версии — 1"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -392,6 +399,30 @@
     "allFiles": "All Files",
     "selectFolder": "Upload to",
     "noFolder": "Root"
+  },
+  "mediaInput": {
+    "select": "Выбрать ресурс",
+    "change": "Заменить ресурс",
+    "remove": "Убрать",
+    "empty": "Ресурс не выбран",
+    "assetDeleted": "Ресурс удалён",
+    "notSupportedMultiple": "В этой версии поддерживается только одиночный выбор; множественный появится позже",
+    "assetTypes": {
+      "image": "Изображение",
+      "video": "Видео",
+      "audio": "Аудио",
+      "document": "Документ",
+      "file": "Файл"
+    }
+  },
+  "mediaPicker": {
+    "title": "Выбор медиаресурса",
+    "searchPlaceholder": "Поиск по названию ресурса...",
+    "noAssets": "В медиатеке нет ресурсов",
+    "empty": "Подходящих ресурсов нет",
+    "noPermission": "Нет доступа к медиатеке (требуется разрешение asset:read)",
+    "loadFailed": "Не удалось загрузить медиаресурсы",
+    "selectedCount": "Выбрано: {count}"
   },
   "users": {
     "title": "User Management",

@@ -19,6 +19,8 @@ type Resolver struct {
 	entryRepo  *repository.EntryRepository
 	schemaRepo *repository.ContentSchemaRepository
 	fieldRepo  *repository.FieldRepository
+	// assetRepo 媒体资源读取路径（v1.8.0：media 字段的整页批量解析入口）
+	assetRepo *repository.AssetRepository
 }
 
 // NewResolver 创建 Resolver
@@ -26,11 +28,13 @@ func NewResolver(
 	entryRepo *repository.EntryRepository,
 	schemaRepo *repository.ContentSchemaRepository,
 	fieldRepo *repository.FieldRepository,
+	assetRepo *repository.AssetRepository,
 ) *Resolver {
 	return &Resolver{
 		entryRepo:  entryRepo,
 		schemaRepo: schemaRepo,
 		fieldRepo:  fieldRepo,
+		assetRepo:  assetRepo,
 	}
 }
 
@@ -92,8 +96,8 @@ func (r *Resolver) entryListResolver(
 		return nil, fmt.Errorf("query entries failed: %w", err)
 	}
 
-	// 整页一次批量解析被引用条目摘要（无 ref → 0 SQL，不逐字段 N+1）
-	refs, err := r.collectRefSummaries(c, siteID, entries, fields)
+	// 整页一次批量解析引用摘要 + 资源（无目标 → 0 SQL，不逐字段 N+1）
+	refs, assets, err := r.collectResolveSummaries(c, siteID, entries, fields)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +105,7 @@ func (r *Resolver) entryListResolver(
 	// 转换为 GraphQL 结果
 	result := make([]map[string]interface{}, 0, len(entries))
 	for i := range entries {
-		result = append(result, r.entryToMap(&entries[i], fields, refs))
+		result = append(result, r.entryToMap(&entries[i], fields, refs, assets))
 	}
 	return result, nil
 }
@@ -124,12 +128,12 @@ func (r *Resolver) singleEntryResolver(c context.Context, siteID uuid.UUID, sche
 	}
 
 	// 单条与列表走同一套批量摘要解析（入口唯一）
-	refs, err := r.collectRefSummaries(c, siteID, []repository.Entry{*entry}, fields)
+	refs, assets, err := r.collectResolveSummaries(c, siteID, []repository.Entry{*entry}, fields)
 	if err != nil {
 		return nil, err
 	}
 
-	return r.entryToMap(entry, fields, refs), nil
+	return r.entryToMap(entry, fields, refs, assets), nil
 }
 
 // singleEntryByIDResolver 按 ID 查询单条
@@ -160,78 +164,119 @@ func (r *Resolver) singleEntryByIDResolver(c context.Context, siteID uuid.UUID, 
 	}
 
 	// 单条与列表走同一套批量摘要解析（入口唯一）
-	refs, err := r.collectRefSummaries(c, siteID, []repository.Entry{*entry}, fields)
+	refs, assets, err := r.collectResolveSummaries(c, siteID, []repository.Entry{*entry}, fields)
 	if err != nil {
 		return nil, err
 	}
 
-	return r.entryToMap(entry, fields, refs), nil
+	return r.entryToMap(entry, fields, refs, assets), nil
 }
 
-// collectRefSummaries 收集整页所有 relation 字段的 ref → 一次批量解析（1 SQL，无 ref 时 0 SQL）。
+// collectResolveSummaries 收集整页所有 relation / media 字段的目标 → 每路各一次批量解析。
 //
-//   - 与 REST populate 共用**同一处**可见性判定（repository.ResolveEntryRefs 内拼
-//     `status = 'published'`，共享知识第 3 条），不引入第二条 SQL；
+// v1.8.0：原 collectRefSummaries 只管 relation，media 加入后改名并返回两个 map
+// （relation 摘要 + 资源），两路互相独立：
+//   - **无任何 relation / media 字段的 schema → 0 SQL**（字段扫描前置判断，R2）；
+//   - 只有 relation 有目标 → 只发 ResolveEntryRefs（带 `status='published'`，可见性判定
+//     只在 repository 的那一处拼，共享知识第 3 条）；media 那路 0 SQL；
+//   - 只有 media 有目标 → 只发 ResolveAssets（带 `site_id` + `deleted_time IS NULL`）；
 //   - ids 去重：整页多条条目指向同一目标只解析一次；
-//   - 目标数 > service.MaxPopulateRefs → 直接报错（GraphQL 会把它放进响应的 errors 数组），
-//     与 REST 的 400 口径一致，不静默截断（§4.2）；
-//   - 注意：GraphQL 没有 ?populate 开关，整页的 relation 字段都会被解析（已知代价，§12-U9）。
-func (r *Resolver) collectRefSummaries(ctx context.Context, siteID uuid.UUID, entries []repository.Entry, fields []repository.Field) (map[uuid.UUID]repository.RefSummary, error) {
-	// 该 schema 没有任何 relation 字段 → 0 SQL（无 relation 的 schema 查询 SQL 条数不变）
+//   - 目标数（两路**合并计数**）> service.MaxPopulateRefs → 直接报错（GraphQL 会把它放进
+//     响应的 errors 数组），与 REST 的 400 口径一致，不静默截断（§4.2）；
+//   - 注意：GraphQL 没有 ?populate 开关，整页的 relation / media 字段都会被解析
+//     （已知代价，§12-U9 / N-4）。
+func (r *Resolver) collectResolveSummaries(ctx context.Context, siteID uuid.UUID, entries []repository.Entry, fields []repository.Field) (map[uuid.UUID]repository.RefSummary, map[uuid.UUID]repository.Asset, error) {
 	relationFields := make(map[string]struct{}, 4)
+	mediaFields := make(map[string]struct{}, 4)
 	for i := range fields {
-		if fields[i].FieldType == "relation" && fields[i].Name != "" {
+		if fields[i].Name == "" {
+			continue
+		}
+		switch fields[i].FieldType {
+		case "relation":
 			relationFields[fields[i].Name] = struct{}{}
+		case "media":
+			mediaFields[fields[i].Name] = struct{}{}
 		}
 	}
-	if len(relationFields) == 0 || len(entries) == 0 {
-		return nil, nil
+	if len(entries) == 0 || (len(relationFields) == 0 && len(mediaFields) == 0) {
+		return nil, nil, nil // 无 relation / media 字段 → 两路都不发 SQL
 	}
 
 	ids := make([]uuid.UUID, 0, 8)
 	seen := make(map[uuid.UUID]struct{}, 8)
+	assetIDs := make([]uuid.UUID, 0, 8)
+	seenAssets := make(map[uuid.UUID]struct{}, 8)
+
 	for i := range entries {
 		for _, v := range entries[i].Values {
-			if _, isRelation := relationFields[v.Field.Name]; !isRelation {
-				continue
+			if _, isRelation := relationFields[v.Field.Name]; isRelation {
+				for _, ref := range service.ExtractRefs(v.Value) {
+					id, err := uuid.Parse(ref.ID)
+					if err != nil {
+						continue // ref 里的 id 不是 UUID（脏数据 / 旧数据）→ 跳过
+					}
+					if _, dup := seen[id]; dup {
+						continue
+					}
+					seen[id] = struct{}{}
+					ids = append(ids, id)
+				}
 			}
-			for _, ref := range service.ExtractRefs(v.Value) {
-				id, err := uuid.Parse(ref.ID)
-				if err != nil {
-					continue // ref 里的 id 不是 UUID（脏数据 / 旧数据）→ 跳过
+			if _, isMedia := mediaFields[v.Field.Name]; isMedia {
+				// 落库形态解析只走 service.ExtractAssetIDs 这一份实现（禁止在 graphql 包再写一份）
+				for _, id := range service.ExtractAssetIDs(v.Value) {
+					if _, dup := seenAssets[id]; dup {
+						continue
+					}
+					seenAssets[id] = struct{}{}
+					assetIDs = append(assetIDs, id)
 				}
-				if _, dup := seen[id]; dup {
-					continue
-				}
-				seen[id] = struct{}{}
-				ids = append(ids, id)
 			}
 		}
 	}
-	if len(ids) == 0 {
-		return nil, nil // 整页没有任何 ref → 不发 SQL
+
+	total := len(ids) + len(assetIDs)
+	if total == 0 {
+		return nil, nil, nil // 整页没有任何目标 → 两路都不发 SQL
 	}
-	if len(ids) > service.MaxPopulateRefs {
-		return nil, fmt.Errorf("too many refs to resolve: max %d, got %d", service.MaxPopulateRefs, len(ids))
+	if total > service.MaxPopulateRefs {
+		return nil, nil, fmt.Errorf("too many refs to resolve: max %d, got %d", service.MaxPopulateRefs, total)
 	}
 
-	rows, err := r.entryRepo.ResolveEntryRefs(ctx, siteID, ids, true)
-	if err != nil {
-		return nil, fmt.Errorf("resolve relations failed: %w", err)
+	var summaries map[uuid.UUID]repository.RefSummary
+	if len(ids) > 0 {
+		rows, err := r.entryRepo.ResolveEntryRefs(ctx, siteID, ids, true)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve relations failed: %w", err)
+		}
+		summaries = make(map[uuid.UUID]repository.RefSummary, len(rows))
+		for _, row := range rows {
+			summaries[row.ID] = row
+		}
 	}
 
-	summaries := make(map[uuid.UUID]repository.RefSummary, len(rows))
-	for _, row := range rows {
-		summaries[row.ID] = row
+	var assets map[uuid.UUID]repository.Asset
+	if len(assetIDs) > 0 {
+		rows, err := r.assetRepo.ResolveAssets(ctx, siteID, assetIDs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve assets failed: %w", err)
+		}
+		assets = make(map[uuid.UUID]repository.Asset, len(rows))
+		for _, row := range rows {
+			assets[row.ID] = row
+		}
 	}
-	return summaries, nil
+
+	return summaries, assets, nil
 }
 
 // entryToMap 将 Entry 转换为 GraphQL 可返回的 map。
 //
-// refs 是整页批量解析出来的被引用条目摘要（id → 摘要）；relation 字段从它取值，
-// 拿不到就 []（可空类型，绝不返回半残对象）。
-func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field, refs map[uuid.UUID]repository.RefSummary) map[string]interface{} {
+// refs / assets 是整页批量解析出来的被引用条目摘要与媒体资源（id → 对象）：
+// relation 字段从 refs 取值（拿不到就 []），media 字段从 assets 取值
+// （拿不到就 null）。两者都是可空类型，绝不返回半残对象（共享知识第 22 条）。
+func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field, refs map[uuid.UUID]repository.RefSummary, assets map[uuid.UUID]repository.Asset) map[string]interface{} {
 	// 构建 fieldName → EntryValue 映射
 	valueMap := make(map[string]*repository.EntryValue)
 	for i := range entry.Values {
@@ -270,7 +315,7 @@ func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field
 			result[f.Name] = nil
 			continue
 		}
-		result[f.Name] = extractFieldValue(v, f.FieldType, refs)
+		result[f.Name] = extractFieldValue(v, f.FieldType, refs, assets)
 	}
 
 	return result
@@ -278,8 +323,9 @@ func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field
 
 // extractFieldValue 从 EntryValue 中提取字段值
 //
-// refs 是整页批量解析出来的引用摘要（relation 字段用），其他字段忽略它。
-func extractFieldValue(v *repository.EntryValue, fieldType string, refs map[uuid.UUID]repository.RefSummary) interface{} {
+// refs 是整页批量解析出来的引用摘要（relation 字段用），assets 是媒体资源
+// （media 字段用）；其他字段类型忽略这两个参数。
+func extractFieldValue(v *repository.EntryValue, fieldType string, refs map[uuid.UUID]repository.RefSummary, assets map[uuid.UUID]repository.Asset) interface{} {
 	if v == nil || v.Value == nil {
 		return nil
 	}
@@ -315,11 +361,31 @@ func extractFieldValue(v *repository.EntryValue, fieldType string, refs map[uuid
 			}
 		}
 	case "media":
-		if id, ok := v.Value["media_id"]; ok {
-			return map[string]interface{}{"id": id}
+		// v1.8.0：读 {"asset_ids":[…]}（写侧唯一落库形态）→ 取首个 id → 完整 Asset 对象。
+		// 评审 F5/F6：原先读的 media_id / url 两个键**从未被写入过**，已连同分支一并删掉。
+		// 解析不到（asset 已删 / 跨站 / 软删 / 脏数据）→ 返回 nil（D4：绝不返回半残对象，
+		// 也不让 GraphQL 报 "Cannot return null for non-nullable field"）。
+		ids := service.ExtractAssetIDs(v.Value)
+		if len(ids) == 0 {
+			return nil
 		}
-		if url, ok := v.Value["url"]; ok {
-			return map[string]interface{}{"url": url}
+		a, ok := assets[ids[0]]
+		if !ok {
+			return nil
+		}
+		return map[string]interface{}{
+			"id":        a.ID.String(),
+			"url":       a.URL,
+			"filename":  a.OriginalName,
+			"name":      a.Name,
+			"mimeType":  a.MimeType,
+			"size":      int(a.Size),
+			"width":     derefInt(a.Width),
+			"height":    derefInt(a.Height),
+			"duration":  derefFloat(a.Duration),
+			"thumbnail": derefStr(a.ThumbnailURL),
+			"alt":       a.Alt,
+			"title":     a.Title,
 		}
 	case "relation":
 		// v1.7.0：relation 从孤零零的 relation_id 键改为读 refs 载荷（整页批量摘要），
@@ -355,6 +421,33 @@ func extractFieldValue(v *repository.EntryValue, fieldType string, refs map[uuid
 		return v.Value
 	}
 	return nil
+}
+
+// derefInt 解引用 *int：nil → nil（可空 GraphQL 字段输出 null，而不是 0）。
+//
+// media 字段的 width / height / duration / thumbnail 在库里可空（图标无尺寸、
+// PDF 无时长、非图片可能没有缩略图）—— 用 0 顶替会让客户端误以为有真实值。
+func derefInt(p *int) interface{} {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// derefFloat 解引用 *float64：nil → nil
+func derefFloat(p *float64) interface{} {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// derefStr 解引用 *string：nil → nil
+func derefStr(p *string) interface{} {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // encodeCursor 创建分页 cursor（base64 编码 entry ID）

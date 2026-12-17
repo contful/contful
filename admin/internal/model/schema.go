@@ -68,8 +68,15 @@ func (Field) TableName() string {
 	return "contful_fields"
 }
 
-// FieldType 字段类型枚举
-var FieldTypes = []string{
+// AllowedFieldTypes 字段类型白名单（**唯一事实源**，v1.8.0 起不含 password）。
+//
+// 与 model/schema_dto.go 的 `binding:"oneof=…"` 逐条一致（**含顺序**）——
+// 由 schema_fieldtype_test.go 的反射断言守住漂移（共享知识第 23 条）。
+//
+// v1.8.0 移除 password：存量 password 字段**只读可用**（白名单只在 create/update 生效，
+// 读路径不拦）；前端 FIELD_TYPES 无该项 → 落 fallback 文本输入。
+// DB 枚举 field_type **不动**（PostgreSQL 删枚举值需重建 type，本期零 DDL）。
+var AllowedFieldTypes = []string{
 	"text",      // 单行文本
 	"rich_text", // 富文本
 	"number",    // 数字
@@ -81,6 +88,18 @@ var FieldTypes = []string{
 	"json",      // JSON
 	"enum",      // 枚举
 	"relation",  // 关联
-	"media",     // 媒体
-	"password",  // 密码
+	"media",     // 媒体（v1.8.0 起 P0 单选闭环）
+}
+
+// IsAllowedFieldType 判定字段类型是否在白名单内。
+//
+// create / update 两处的服务层纵深防线（DTO 的 oneof 是主闸门，这里防种子数据 /
+// 企业版 / 直调服务层绕过 —— F19）。
+func IsAllowedFieldType(fieldType string) bool {
+	for _, allowed := range AllowedFieldTypes {
+		if allowed == fieldType {
+			return true
+		}
+	}
+	return false
 }

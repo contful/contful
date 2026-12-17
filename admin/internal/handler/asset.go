@@ -4,6 +4,7 @@ package handler
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -73,6 +74,93 @@ func getSiteID(c *gin.Context) (uuid.UUID, error) {
 	return siteID, nil
 }
 
+// maxAssetIDs ids 模式单次回查上限（对称 maxOptionIDs = 100，与前端 MAX_IDS_PER_REQUEST 对齐）
+const maxAssetIDs = 100
+
+// parseAssetIDs 解析 GET /assets?ids= 参数（逗号分隔的 asset UUID，v1.8.0 批量回查）。
+//
+// 规则（对称 options?ids=，唯一差别是**空串忽略**而不是报错 —— 见 §5.6「空 → 忽略」）：
+//  1. 空 / 全空白 / 全空段 → (nil, nil)：等价于"未指定 ids"，调用方走常规过滤；
+//  2. 逗号分隔、逐项 TrimSpace、空段忽略；
+//  3. 非法 UUID → 报错 "invalid ids: <项>"（400，不静默丢弃）；
+//  4. 重复去重（重复项不占上限）；
+//  5. 去重后 > maxAssetIDs → 报错 "too many ids (max 100, got N)"（不静默截断）。
+//
+// 纯函数：不依赖 DB / gin.Context，便于表驱动单测（asset_ids_test.go）。
+func parseAssetIDs(raw string) ([]uuid.UUID, error) {
+	parts := strings.Split(raw, ",")
+	ids := make([]uuid.UUID, 0, len(parts))
+	seen := make(map[uuid.UUID]struct{}, len(parts))
+
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue // 规则 2：空段忽略
+		}
+		id, err := uuid.Parse(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ids: %s", p) // 规则 3
+		}
+		if _, ok := seen[id]; ok {
+			continue // 规则 4：去重（重复段不占上限）
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+
+	if len(ids) == 0 {
+		return nil, nil // 规则 1：等同于未指定 ids
+	}
+	if len(ids) > maxAssetIDs {
+		return nil, fmt.Errorf("too many ids (max %d, got %d)", maxAssetIDs, len(ids)) // 规则 5
+	}
+	return ids, nil
+}
+
+// forceRequested 解析删除的 ?force= 逃生阀（true / 1 视为强制删除）。
+//
+// 语义（共享知识第 21 条）：force 只跳过「被引用」这一道保护，不跳过站点归属校验
+// （跨站/不存在一律 404，连 force 也删不掉别人的资源）。
+func forceRequested(c *gin.Context) bool {
+	v := c.Query("force")
+	return v == "true" || v == "1"
+}
+
+// handleAssetError 资源相关错误的统一映射（v1.8.0 删除保护）。
+//
+// 形态与 entry 的 ReferencedError 同源（F32 / 共享知识第 21 条）：
+//   - 409 ErrAssetInUse → {code:409, msg:"资源正被 N 处内容引用，无法删除", data:{blocked:[{asset_id,name,used_count}]}}；
+//     文件夹删除被拦时 data 给 folder_id + blocked_count（不列 blocked[]）；
+//   - 404 ErrAssetNotFound / ErrAssetFolderNotFound → 不存在或跨站，**同一响应**（不泄露存在性）；
+//   - 其余 → 500。
+func (h *AssetHandler) handleAssetError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrAssetInUse):
+		var inUse *service.AssetInUseError
+		if errors.As(err, &inUse) {
+			data := gin.H{}
+			if len(inUse.Blocked) > 0 {
+				data["blocked"] = inUse.Blocked
+			}
+			if inUse.FolderID != nil {
+				data["folder_id"] = *inUse.FolderID
+				data["blocked_count"] = inUse.FolderBlockedCount
+			}
+			c.JSON(http.StatusConflict, model.Response{
+				Code: http.StatusConflict,
+				Msg:  inUse.Error(),
+				Data: data,
+			})
+			return
+		}
+		middleware.Conflict(c, err.Error())
+	case errors.Is(err, service.ErrAssetNotFound), errors.Is(err, service.ErrAssetFolderNotFound):
+		middleware.NotFound(c, err.Error())
+	default:
+		middleware.InternalError(c, err.Error())
+	}
+}
+
 // Upload 上传资源
 func (h *AssetHandler) Upload(c *gin.Context) {
 	userID, err := getUserID(c)
@@ -119,6 +207,9 @@ func (h *AssetHandler) Upload(c *gin.Context) {
 }
 
 // List 列出资源
+//
+// v1.8.0 新增 ids 模式：?ids=<uuid[,uuid]> 按 ID 批量回查（前端 media 摘要的回填路径，
+// 对称 relation 的 options?ids=）。空 ids 忽略、非法 UUID / 超 100 报 400（见 parseAssetIDs）。
 func (h *AssetHandler) List(c *gin.Context) {
 	siteID, err := getSiteID(c)
 	if err != nil {
@@ -129,6 +220,8 @@ func (h *AssetHandler) List(c *gin.Context) {
 	// 解析查询参数
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+	// 记录调用方是否显式给了 page_size：ids 模式下的默认取满整批要用到（见下）
+	pageSizeProvided := c.Query("page_size") != ""
 
 	if page < 1 {
 		page = 1
@@ -139,6 +232,26 @@ func (h *AssetHandler) List(c *gin.Context) {
 
 	// 构建过滤条件
 	filter := &model.AssetListFilter{}
+
+	// ids 模式（v1.8.0）：?ids=<uuid[,uuid]> 批量回查 —— 前端 media 摘要的回填路径，
+	// 对称 relation 的 options?ids=。出现该参数即优先走 ids（仓库层忽略其它过滤，
+	// total = 命中数，排序仍按 created_time DESC，前端按 asset_ids 顺序重排）。
+	if raw, hasIDs := c.GetQuery("ids"); hasIDs {
+		ids, err := parseAssetIDs(raw)
+		if err != nil {
+			middleware.BadRequest(c, err.Error())
+			return
+		}
+		if len(ids) > 0 {
+			filter.IDs = ids
+			// ids 模式默认取满整批（≤ maxAssetIDs = 100）：批量回查不传 page_size 时若沿用
+			// 20 的默认分页，31 个 id 只会回来 20 条 —— **静默丢数据**。
+			// 调用方显式传了 page_size 则完全按它来（既有分页语义不变）。
+			if !pageSizeProvided && pageSize < len(ids) {
+				pageSize = len(ids)
+			}
+		}
+	}
 
 	if folderIDStr := c.Query("folder_id"); folderIDStr != "" {
 		id, err := uuid.Parse(folderIDStr)
@@ -213,16 +326,24 @@ func (h *AssetHandler) Update(c *gin.Context) {
 	c.JSON(http.StatusOK, model.NewSuccessResponse(asset.ToResponse()))
 }
 
-// Delete 删除资源
+// Delete 删除资源（v1.8.0：站点归属校验 + 引用保护 + ?force= 逃生阀）
+//
+// F9：v1.7.x 只做 uuid.Parse 后直接删，存在跨站删除面 —— siteID 必须取自上下文并传给 service。
 func (h *AssetHandler) Delete(c *gin.Context) {
+	siteID, err := getSiteID(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
+		return
+	}
+
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, "无效的资源 ID"))
 		return
 	}
 
-	if err := h.assetService.Delete(c.Request.Context(), id); err != nil {
-		c.JSON(http.StatusInternalServerError, model.NewErrorResponse(model.CodeInternalError, err.Error()))
+	if err := h.assetService.Delete(c.Request.Context(), siteID, id, forceRequested(c)); err != nil {
+		h.handleAssetError(c, err)
 		return
 	}
 
@@ -276,8 +397,16 @@ func sanitizeFilePath(path string) string {
 	return path
 }
 
-// BatchDelete 批量删除
+// BatchDelete 批量删除（v1.8.0：站点归属校验 + 整批引用保护 + ?force= 逃生阀）
+//
+// 整批拒绝而非部分成功：删文件不可回滚（见 service.BatchDelete 注释）。
 func (h *AssetHandler) BatchDelete(c *gin.Context) {
+	siteID, err := getSiteID(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
+		return
+	}
+
 	var req struct {
 		IDs []uuid.UUID `json:"ids" binding:"required,min=1"`
 	}
@@ -286,8 +415,8 @@ func (h *AssetHandler) BatchDelete(c *gin.Context) {
 		return
 	}
 
-	if err := h.assetService.BatchDelete(c.Request.Context(), req.IDs); err != nil {
-		c.JSON(http.StatusInternalServerError, model.NewErrorResponse(model.CodeInternalError, err.Error()))
+	if err := h.assetService.BatchDelete(c.Request.Context(), siteID, req.IDs, forceRequested(c)); err != nil {
+		h.handleAssetError(c, err)
 		return
 	}
 
@@ -407,16 +536,22 @@ func (h *AssetHandler) UpdateFolder(c *gin.Context) {
 	c.JSON(http.StatusOK, model.NewSuccessResponse(folder.ToFolderResponse()))
 }
 
-// DeleteFolder 删除文件夹
+// DeleteFolder 删除文件夹（v1.8.0：站点归属校验 + 文件夹内引用保护 + ?force= 逃生阀）
 func (h *AssetHandler) DeleteFolder(c *gin.Context) {
+	siteID, err := getSiteID(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
+		return
+	}
+
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, "无效的文件夹 ID"))
 		return
 	}
 
-	if err := h.assetService.DeleteFolder(c.Request.Context(), id); err != nil {
-		c.JSON(http.StatusInternalServerError, model.NewErrorResponse(model.CodeInternalError, err.Error()))
+	if err := h.assetService.DeleteFolder(c.Request.Context(), siteID, id, forceRequested(c)); err != nil {
+		h.handleAssetError(c, err)
 		return
 	}
 

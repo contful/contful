@@ -265,7 +265,14 @@
     "searchEntries": "항목 검색...",
     "noMatch": "일치하는 결과가 없습니다",
     "selectedEntries": "선택된 항목",
-    "relationHint": "연결할 항목을 선택하세요"
+    "relationHint": "연결할 항목을 선택하세요",
+    "mediaMultiple": "다중 미디어",
+    "mediaMultipleHint": "다중 선택은 추후 버전에서 적용됩니다. 설정은 저장되지만 현재는 1개만 선택할 수 있습니다",
+    "mediaAssetTypes": "허용된 에셋 유형",
+    "mediaAssetTypesHint": "선택하지 않으면 모든 유형 허용",
+    "mediaMaxCount": "최대 개수",
+    "mediaMaxCountPlaceholder": "다중 선택 시에만 적용",
+    "mediaMaxCountHint": "다중 선택 시에만 적용(이 버전에서는 1 고정)"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -392,6 +399,30 @@
     "allFiles": "All Files",
     "selectFolder": "Upload to",
     "noFolder": "Root"
+  },
+  "mediaInput": {
+    "select": "에셋 선택",
+    "change": "에셋 변경",
+    "remove": "제거",
+    "empty": "선택한 에셋이 없습니다",
+    "assetDeleted": "에셋이 삭제되었습니다",
+    "notSupportedMultiple": "이 버전은 단일 선택만 지원합니다(다중 선택은 추후 제공)",
+    "assetTypes": {
+      "image": "이미지",
+      "video": "비디오",
+      "audio": "오디오",
+      "document": "문서",
+      "file": "파일"
+    }
+  },
+  "mediaPicker": {
+    "title": "미디어 에셋 선택",
+    "searchPlaceholder": "에셋 이름 검색...",
+    "noAssets": "미디어 라이브러리에 에셋이 없습니다",
+    "empty": "일치하는 에셋이 없습니다",
+    "noPermission": "미디어 라이브러리에 접근할 수 없습니다(asset:read 권한 필요)",
+    "loadFailed": "미디어 에셋을 불러오지 못했습니다",
+    "selectedCount": "{count}개 선택됨"
   },
   "users": {
     "title": "User Management",
