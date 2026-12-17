@@ -88,6 +88,13 @@
 
 ### Fixed
 
+- **清空字段值落库 500（联调阻断缺陷）**：`contful_entry_values.value` 是 `JSONB NOT NULL`，
+  而 `parseAndValidateValues` 对清空（`value == nil` 或 media 归一化结果为 nil）仍生成 `EntryValue`
+  且 `Value = nil` → 写库触发 `SQLSTATE 23502` → 500；AC2「清空也能保存」因此不通过。
+  现清空（`cover: null` / `{"asset_ids":[]}` / `{}`、`title: null` 等）**不再产生 `entry_values` 行**
+  （对齐架构文档 §2.1「未填 / 清空 → 值不存在（不写 entry_values 行）」）；relation/media 校验仍先跑，
+  非法值照旧 400。顺带修掉同类入口：文本字段传字符串 `"null"` 被 `json.Unmarshal` 解成 typed nil map
+  也会 23502（现在按普通文本落 `{"value":"null"}`，不丢文案）。零 DDL
 - **relation 字段非法值从 500 改为 400**：`validateRelationValue` 的 6 处校验此前返回裸 `fmt.Errorf`，
   落进 handler 的 `default: InternalError` → 客户端看到 500。现统一为 `*FieldValueError`
   （`field <字段名>: <原因>`）→ 400；handler 新增 `ErrInvalidFieldValue` 的 400 分支

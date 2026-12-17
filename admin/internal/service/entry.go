@@ -683,12 +683,22 @@ func (s *EntryService) BatchUnpublish(ctx context.Context, siteID uuid.UUID, ids
 
 // parseAndValidateValues 解析并验证字段值。
 //
-// v1.8.0 的三处改动：
+// v1.8.0 的五处改动：
 //  1. 签名加 siteID（F12）：media 校验要做站点隔离（asset 必须属于当前站点）；
 //  2. media 走 validateMediaValue 校验 + **用归一化结果覆盖** entryValue.Value，
 //     保证落库形态唯一（`{"asset_ids":[…]}`），脏形态不进 DB；
 //  3. setAuxiliaryValue 的调用点移到 media/relation 校验之后 —— 这样 media 的
-//     text_value 拿到的是归一化后的第一个 id（relation 的语义不变：原始值首个 ref id）。
+//     text_value 拿到的是归一化后的第一个 id（relation 的语义不变：原始值首个 ref id）；
+//  4. **清空不产生 entry_values 行**（见下方 cleared 判定）：`contful_entry_values.value`
+//     是 JSONB NOT NULL（db/init_pg.sql），落 nil 会触发 SQLSTATE 23502 → 500。
+//     对齐 release-arch-v1.8.0 §2.1「未填 / 清空 → 值不存在（不写 entry_values 行）」；
+//  5. 字符串分支判 `jsonValue != nil`：用户输入的字面量 "null" 是**文本**，存成
+//     {"value":"null"}，既不是 NULL 行也不是把文案丢掉（`json.Unmarshal("null", &map)`
+//     返回 err == nil 但 map 是 typed nil —— 这是同一处 23502 的第二个入口）。
+//
+// 返回值可能为空切片（本次提交的字段全被清空）：调用方 CreateValues / newValuesMediaDeltas /
+// computeValuesHash 对空切片均已安全（分别是直接返回 / 返回 nil / 返回空对象哈希），
+// Update 路径的 DeleteValues 已先删旧值，因此「不写行」恰好等于「字段值被清掉」。
 func (s *EntryService) parseAndValidateValues(ctx context.Context, siteID uuid.UUID, fields []model.Field, entryID uuid.UUID, values map[string]interface{}) ([]model.EntryValue, error) {
 	result := make([]model.EntryValue, 0, len(values))
 
@@ -710,22 +720,34 @@ func (s *EntryService) parseAndValidateValues(ctx context.Context, siteID uuid.U
 			FieldID: field.ID,
 		}
 
+		// cleared 表示「该字段本次被清空」——最终不产生 entry_values 行。
+		// 两条清空路径：① value == nil（所有字段类型通用）② media 归一化结果为 nil
+		// （rawValue 为 nil / asset_ids 缺省或 null / 空数组）。
+		// ⚠️ cleared 只影响「是否落行」，**不影响** relation/media 校验：非法值该 400 还得 400，
+		// 所以下面的校验先跑完，再在末尾用 cleared 决定是否 append。
+		cleared := value == nil
+
 		// 设置 JSONB 值：直接存储原始值，不再包装为 { "value": ... }
-		if value == nil {
-			entryValue.Value = nil
-		} else if str, ok := value.(string); ok {
-			// 如果是 JSON 字符串，尝试解析后直接存储
-			var jsonValue map[string]interface{}
-			if err := json.Unmarshal([]byte(str), &jsonValue); err == nil {
-				entryValue.Value = jsonValue
-			} else {
-				// 无法解析为 JSON，包装为 JSONB
-				entryValue.Value = map[string]interface{}{"value": str}
-			}
-		} else {
-			// number/bool/array/object 等非 string 类型，包装为 JSONB
-			if v, ok := value.(map[string]interface{}); ok {
-				entryValue.Value = v
+		// value == nil 时保持 entryValue.Value = nil 且不产生行（见末尾 cleared 判定）。
+		if value != nil {
+			if str, ok := value.(string); ok {
+				// 如果是 JSON 字符串，尝试解析后直接存储。
+				// ⚠️ 必须判 `jsonValue != nil`：json.Unmarshal("null", &map) 返回 err == nil
+				// 但把 map 置为 typed nil —— 此时 Value 会是 JSONB(nil) → JSONB.Value() 返回
+				// SQL NULL → value JSONB NOT NULL 违约（23502 → 500）。
+				// 用户真的输入了 "null" 这四个字母时，按普通文本存 {"value":"null"}，不丢文案。
+				var jsonValue map[string]interface{}
+				if err := json.Unmarshal([]byte(str), &jsonValue); err == nil && jsonValue != nil {
+					entryValue.Value = jsonValue
+				} else {
+					// 无法解析为 JSON（含 JSON 字面量 null），包装为 JSONB
+					entryValue.Value = map[string]interface{}{"value": str}
+				}
+			} else if v, ok := value.(map[string]interface{}); ok {
+				// number/bool/array/object 等非 string 类型，object 直接落、其余包装为 JSONB
+				if v != nil {
+					entryValue.Value = v
+				}
 			} else {
 				entryValue.Value = map[string]interface{}{"value": value}
 			}
@@ -746,11 +768,24 @@ func (s *EntryService) parseAndValidateValues(ctx context.Context, siteID uuid.U
 				return nil, err
 			}
 			if normalized == nil {
+				// 清空：不落行（value 是 NOT NULL），也不写 text_value
+				cleared = true
 				entryValue.Value = nil
-				auxValue = nil // 清空：不写 text_value
+				auxValue = nil
 			} else {
 				entryValue.Value = model.JSONB(normalized)
 			}
+		}
+
+		// 清空 → 不 append（不写 entry_values 行）。放这里是因为必须晚于 relation/media 校验。
+		//
+		// `entryValue.Value == nil` 是防御性兜底（同一处 23502 的最后一道闸）：
+		// 正常输入不会走到（字符串分支已判 jsonValue != nil，所以 "null" 文案会存成
+		// {"value":"null"} 而不是被丢掉；其余分支要么包装成对象、要么置 cleared）；
+		// 只有进程内直接传 typed nil map 这类畸形入参会让 Value 停在 nil —— 那时
+		// 「不落行」优于「写 SQL NULL 撞 NOT NULL → 500」。
+		if cleared || entryValue.Value == nil {
+			continue
 		}
 
 		// 设置辅助列（用于索引和查询）—— 必须在 media/relation 校验与归一化之后

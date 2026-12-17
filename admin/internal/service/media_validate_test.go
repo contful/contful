@@ -533,7 +533,7 @@ func TestFieldValueErrorContract(t *testing.T) {
 }
 
 // TestParseAndValidateValuesNoDB 不依赖 DB 的落值路径：
-//   - 清空 media（nil）不查库、value 落 nil、不写 text_value；
+//   - 清空 media（nil）不查库、**不产生 entry_values 行**、不写 text_value；
 //   - relation 非法值 → *FieldValueError（原先是裸 error → 500，F8）；
 //   - text_value 的取值为「校验与归一化之后」的值（relation 语义不变）。
 func TestParseAndValidateValuesNoDB(t *testing.T) {
@@ -561,14 +561,12 @@ func TestParseAndValidateValuesNoDB(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
 		}
-		if len(values) != 1 {
-			t.Fatalf("len(values) = %d, want 1", len(values))
-		}
-		if values[0].Value != nil {
-			t.Errorf("values[0].Value = %#v, want nil（清空不落空对象）", values[0].Value)
-		}
-		if values[0].TextValue != nil {
-			t.Errorf("values[0].TextValue = %q, want nil（清空不写 text_value）", *values[0].TextValue)
+		// v1.8.0 清空语义：clear = 值不存在 → **不产生 entry_values 行**（len == 0）。
+		// 原断言是 len(values)==1 && values[0].Value == nil —— 纯函数层看不出的坑：
+		// contful_entry_values.value 是 JSONB NOT NULL（db/init_pg.sql），
+		// 落一行 value=NULL 会触发 SQLSTATE 23502 → 写入 500。
+		if len(values) != 0 {
+			t.Fatalf("len(values) = %d, want 0（清空不写 entry_values 行，否则违反 value NOT NULL）", len(values))
 		}
 	})
 
@@ -637,7 +635,272 @@ func TestParseAndValidateValuesNoDB(t *testing.T) {
 	})
 }
 
-// TestNewValuesMediaDeltasIgnoresNonMedia 与 mediaDeltas 的口径一致性：
+// TestParseAndValidateValuesClearedProducesNoRows 回归守卫（v1.8.0 联调阻断缺陷）：
+// 「清空字段值」必须**不产生 entry_values 行**，而不是落一行 value = NULL。
+//
+// 缺陷现场：PUT/POST /admin/api/v1/content/entries 传 {"values":{"cover":null}} →
+// `ERROR: null value in column "value" of relation "contful_entry_values" violates
+// not-null constraint (SQLSTATE 23502)` → HTTP 500。存量通病：text 字段 {"title":null} 同样 500。
+//
+// 语义依据：release-arch-v1.8.0 §2.1「未填 / 清空 → 值不存在（不写 entry_values 行）」。
+// 纯函数层守卫（不依赖 DB）：断言行的**存在与否**，这是 DB NOT NULL 约束在函数层的投影。
+func TestParseAndValidateValuesClearedProducesNoRows(t *testing.T) {
+	ctx := context.Background()
+	siteID := mediaID(1)
+
+	mediaField := model.Field{ID: mediaID(2), Name: "cover", FieldType: "media"}
+	titleField := model.Field{ID: mediaID(3), Name: "title", FieldType: "text"}
+	relationField := model.Field{
+		ID:        mediaID(4),
+		Name:      "author",
+		FieldType: "relation",
+		Config: model.JSONB{"relation": map[string]interface{}{
+			"target_schemas": []interface{}{"post"},
+			"multiple":       false,
+		}},
+	}
+	fields := []model.Field{mediaField, titleField, relationField}
+
+	// 没有任何仓储的 EntryService（nil repo）：清空路径不应产生任何 SQL
+	svc := &EntryService{}
+
+	// ① media 清空的三条形态（null / 空数组 / 空对象，外加 asset_ids:null）→ 0 行
+	clearCases := []struct {
+		name string
+		in   interface{}
+	}{
+		{name: "media null", in: nil},
+		{name: "media asset_ids empty array", in: map[string]interface{}{"asset_ids": []interface{}{}}},
+		{name: "media empty object", in: map[string]interface{}{}},
+		{name: "media asset_ids null", in: map[string]interface{}{"asset_ids": nil}},
+		{name: "media object without asset_ids", in: map[string]interface{}{"other": "x"}},
+	}
+
+	for _, c := range clearCases {
+		t.Run("cleared/"+c.name, func(t *testing.T) {
+			values, err := svc.parseAndValidateValues(ctx, siteID,
+				fields, uuid.New(), map[string]interface{}{"cover": c.in})
+			if err != nil {
+				t.Fatalf("parseAndValidateValues() err = %v, want nil（清空不是错误）", err)
+			}
+			if len(values) != 0 {
+				t.Fatalf("len(values) = %d, want 0（清空 → 不写 entry_values 行，否则 value NOT NULL 违约）",
+					len(values))
+			}
+		})
+	}
+
+	// ② text 字段清空 → 0 行（存量通病：{"title":null} 原先同样 500）
+	t.Run("cleared/text null", func(t *testing.T) {
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			fields, uuid.New(), map[string]interface{}{"title": nil})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		if len(values) != 0 {
+			t.Fatalf("len(values) = %d, want 0（text 清空同样不写行）", len(values))
+		}
+	})
+
+	// ③ relation 清空 → 0 行（清空判定对所有字段类型通用）
+	t.Run("cleared/relation null", func(t *testing.T) {
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			fields, uuid.New(), map[string]interface{}{"author": nil})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		if len(values) != 0 {
+			t.Fatalf("len(values) = %d, want 0", len(values))
+		}
+	})
+
+	// ④ 混合场景：一个字段合法值 + 一个字段清空 → 只落合法字段那一行
+	t.Run("mixed/valid text kept, cleared media dropped", func(t *testing.T) {
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			fields, uuid.New(), map[string]interface{}{
+				"title": "hello",
+				"cover": nil,
+			})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		if len(values) != 1 {
+			t.Fatalf("len(values) = %d, want 1（只有 title 那一行）", len(values))
+		}
+		if values[0].FieldID != titleField.ID {
+			t.Errorf("values[0].FieldID = %s, want %s（title）", values[0].FieldID, titleField.ID)
+		}
+		if values[0].Value == nil {
+			t.Error("values[0].Value = nil, want 合法值（合法字段不得被清空逻辑波及）")
+		}
+		if values[0].TextValue == nil || *values[0].TextValue != "hello" {
+			t.Errorf("values[0].TextValue = %v, want %q", values[0].TextValue, "hello")
+		}
+	})
+
+	// ④b 混合场景（清空的是 text，保留的是 text）→ 只落保留那一行（守卫不会过度过滤）
+	t.Run("mixed/cleared text dropped, valid text kept", func(t *testing.T) {
+		second := model.Field{ID: mediaID(5), Name: "subtitle", FieldType: "text"}
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			append([]model.Field{titleField, second}, mediaField), uuid.New(),
+			map[string]interface{}{
+				"title":    nil,
+				"subtitle": "sub",
+			})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		if len(values) != 1 {
+			t.Fatalf("len(values) = %d, want 1（只有 subtitle 那一行）", len(values))
+		}
+		if values[0].FieldID != second.ID {
+			t.Errorf("values[0].FieldID = %s, want %s（subtitle）", values[0].FieldID, second.ID)
+		}
+	})
+
+	// ⑤ 全清空 → 空切片（Update 路径 DeleteValues 之后不重建行 = 字段值被清掉）
+	t.Run("all cleared yields empty slice", func(t *testing.T) {
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			fields, uuid.New(), map[string]interface{}{
+				"title":  nil,
+				"cover":  map[string]interface{}{"asset_ids": []interface{}{}},
+				"author": nil,
+			})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		if len(values) != 0 {
+			t.Fatalf("len(values) = %d, want 0", len(values))
+		}
+	})
+
+	// ⑥ 非法的 media 值（字符串）不能被「清空判定」短路掉，仍须 400
+	t.Run("invalid media value still reports FieldValueError", func(t *testing.T) {
+		_, err := svc.parseAndValidateValues(ctx, siteID,
+			fields, uuid.New(), map[string]interface{}{"cover": "not-an-object"})
+		if err == nil {
+			t.Fatal("parseAndValidateValues() err = nil, want *FieldValueError")
+		}
+		var fve *FieldValueError
+		if !errors.As(err, &fve) {
+			t.Fatalf("err = %v (%T), want *FieldValueError（校验必须早于清空判定）", err, err)
+		}
+		if fve.Field != "cover" {
+			t.Errorf("fve.Field = %q, want %q", fve.Field, "cover")
+		}
+	})
+}
+
+// TestParseAndValidateValuesNullLiteralStringIsText 回归守卫（Round 2，同一处 23502 的第二个入口）：
+// 用户把字面量 `null` 这四个字母敲进 text 字段（`{"values":{"title":"null"}}`）时，
+// 它是一段**文本**，不是「清空」。
+//
+// 缺陷现场：`json.Unmarshal([]byte("null"), &jsonValue)` 返回 err == nil 但把 map 置为
+// typed nil → `entryValue.Value = JSONB(nil)`，且 `cleared` 为 false（value 是字符串非 nil）
+// → 照常 append → `JSONB.Value()` 返回 SQL NULL → `value JSONB NOT NULL` 违约（23502 → 500）。
+//
+// 修法语义：按普通文本存成 `{"value":"null"}`（**不能**用「Value == nil 就跳过」捂住，
+// 那会把用户真的输入的 "null" 文案静默丢掉 → 数据丢失）。
+func TestParseAndValidateValuesNullLiteralStringIsText(t *testing.T) {
+	ctx := context.Background()
+	siteID := mediaID(1)
+
+	titleField := model.Field{ID: mediaID(2), Name: "title", FieldType: "text"}
+	svc := &EntryService{}
+
+	cases := []struct {
+		name      string
+		fieldType string
+	}{
+		{name: "text", fieldType: "text"},
+		{name: "rich_text", fieldType: "rich_text"},
+		{name: "number", fieldType: "number"},
+		{name: "date", fieldType: "date"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			field := titleField
+			field.FieldType = c.fieldType
+
+			values, err := svc.parseAndValidateValues(ctx, siteID,
+				[]model.Field{field}, uuid.New(), map[string]interface{}{"title": "null"})
+			if err != nil {
+				t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+			}
+			if len(values) != 1 {
+				t.Fatalf("len(values) = %d, want 1（\"null\" 是文本，不是清空，不能被丢）", len(values))
+			}
+			if values[0].Value == nil {
+				t.Fatal("values[0].Value = nil, want {\"value\":\"null\"}（JSONB(nil) → SQL NULL → 23502）")
+			}
+			if want := (model.JSONB{"value": "null"}); !reflect.DeepEqual(values[0].Value, want) {
+				t.Errorf("values[0].Value = %#v, want %#v", values[0].Value, want)
+			}
+			// 落库形态必须是可序列化的非 NULL 对象（DB NOT NULL 约束在函数层的投影）
+			driverValue, err := values[0].Value.Value()
+			if err != nil {
+				t.Fatalf("Value.Value() err = %v, want nil", err)
+			}
+			if driverValue == nil {
+				t.Error("Value.Value() = nil, want JSON 文本（nil 会撞 value JSONB NOT NULL）")
+			}
+			// text / rich_text 的辅助列仍是 "null" 文案
+			if c.fieldType == "text" || c.fieldType == "rich_text" {
+				if values[0].TextValue == nil || *values[0].TextValue != "null" {
+					t.Errorf("values[0].TextValue = %v, want %q", values[0].TextValue, "null")
+				}
+			}
+		})
+	}
+
+	// 对照：真正的 JSON null（Go 的 untyped nil）才是「清空」→ 0 行
+	t.Run("untyped nil is still cleared", func(t *testing.T) {
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			[]model.Field{titleField}, uuid.New(), map[string]interface{}{"title": nil})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		if len(values) != 0 {
+			t.Fatalf("len(values) = %d, want 0（只有 untyped nil 才是清空）", len(values))
+		}
+	})
+
+	// 防御性兜底：畸形入参（进程内传 typed nil map）不得落出 value = NULL 的行
+	t.Run("typed nil map never yields a NULL row", func(t *testing.T) {
+		var typedNil map[string]interface{}
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			[]model.Field{titleField}, uuid.New(),
+			map[string]interface{}{"title": typedNil})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		for i, v := range values {
+			if v.Value == nil {
+				t.Errorf("values[%d].Value = nil, want 非 NULL（会撞 value JSONB NOT NULL）", i)
+			}
+		}
+	})
+
+	// 其他 JSON 字符串仍按「JSON 解析优先」走（未被本次改动影响）
+	t.Run("object json string still parsed into the object", func(t *testing.T) {
+		values, err := svc.parseAndValidateValues(ctx, siteID,
+			[]model.Field{titleField}, uuid.New(),
+			map[string]interface{}{"title": `{"a":1}`})
+		if err != nil {
+			t.Fatalf("parseAndValidateValues() err = %v, want nil", err)
+		}
+		if len(values) != 1 {
+			t.Fatalf("len(values) = %d, want 1", len(values))
+		}
+		if want := (model.JSONB{"a": float64(1)}); !reflect.DeepEqual(values[0].Value, want) {
+			t.Errorf("values[0].Value = %#v, want %#v（既有 JSON 字符串解析语义不变）",
+				values[0].Value, want)
+		}
+	})
+}
+
+// TestNewValuesMediaDeltasMatchesMediaDeltas 与 mediaDeltas 的口径一致性：
 // 同一值形态下，新值路径（字段表补类型）与旧值路径（Preload 的 ev.Field 补类型）
 // 必须得到完全相同的计数 —— 这是「值未改则不产生 UPDATE」的前提。
 func TestNewValuesMediaDeltasMatchesMediaDeltas(t *testing.T) {
