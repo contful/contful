@@ -73,7 +73,18 @@ func (h *EntryHandler) invalidateOpenAPICache(ctx context.Context, siteID uuid.U
 // 语义与 middleware.RequirePermission 完全一致（超管直接放行 +
 // HasPermission(ctx, userID, isSuperAdmin, perm)），否则超管会被自己的 403 挡住。
 // fail-closed：未注入 rbacService、或拿不到 claims 时一律返回 false。
+//
+// v1.9：Token 通道**直接看 scope，不查 RBAC**（arch §5.6）。
+// 为什么必须单独分支：Token 的 userID 是"责任人"不是"调用者"，
+// HasPermission(责任人, …) 与"这张 token 被授予了什么"无关，会必然返回 false →
+// fail-closed 会把带 publish scope 的 Token 也挡成 403。
 func (h *EntryHandler) canPublish(c *gin.Context) bool {
+	// ── v1.9：Token 分支（0 SQL，纯内存判定）──
+	if tc := middleware.GetTokenContext(c); tc != nil {
+		return tc.HasScope(model.ScopePublish)
+	}
+
+	// ── 以下 JWT 路径一字未改 ──
 	if h.rbacService == nil {
 		return false
 	}
@@ -126,7 +137,7 @@ func (h *EntryHandler) Create(c *gin.Context) {
 		middleware.BadRequest(c, "X-Site-ID header is required")
 		return
 	}
-	userID, _ := middleware.GetUserID(c)
+	userID := middleware.GetActorUserID(c)
 
 	var req model.EntryCreate
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -387,7 +398,7 @@ func (h *EntryHandler) GetOptions(c *gin.Context) {
 // Update 更新条目
 func (h *EntryHandler) Update(c *gin.Context) {
 	siteID := middleware.GetSiteID(c)
-	userID, _ := middleware.GetUserID(c)
+	userID := middleware.GetActorUserID(c)
 
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
@@ -462,7 +473,7 @@ func (h *EntryHandler) Delete(c *gin.Context) {
 // Publish 发布条目
 func (h *EntryHandler) Publish(c *gin.Context) {
 	siteID := middleware.GetSiteID(c)
-	userID, _ := middleware.GetUserID(c)
+	userID := middleware.GetActorUserID(c)
 
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {

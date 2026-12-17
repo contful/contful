@@ -136,7 +136,7 @@ func (s *AssetService) ServeFile(ctx context.Context, siteID uuid.UUID, key stri
 
 
 // Upload 上传资源
-func (s *AssetService) Upload(ctx context.Context, siteID, userID uuid.UUID, file *multipart.FileHeader, folderID *uuid.UUID, alt, title string) (*model.Asset, error) {
+func (s *AssetService) Upload(ctx context.Context, siteID uuid.UUID, userID *uuid.UUID, file *multipart.FileHeader, folderID *uuid.UUID, alt, title string) (*model.Asset, error) {
 	// 打开文件
 	src, err := file.Open()
 	if err != nil {
@@ -214,7 +214,7 @@ func (s *AssetService) Upload(ctx context.Context, siteID, userID uuid.UUID, fil
 		Visibility:    model.AssetVisibilityPrivate,
 		FileHash:      fileHash,
 		Disk:          s.storageProvider.Name(),
-		CreatedBy:     &userID,
+		CreatedBy:     userID,
 	}
 
 	// 如果是图片，尝试获取尺寸
@@ -565,7 +565,7 @@ func (s *AssetService) BatchDelete(ctx context.Context, siteID uuid.UUID, ids []
 // ============ Folder 操作 ============
 
 // CreateFolder 创建文件夹
-func (s *AssetService) CreateFolder(ctx context.Context, siteID, userID uuid.UUID, req *model.FolderCreate) (*model.AssetFolder, error) {
+func (s *AssetService) CreateFolder(ctx context.Context, siteID uuid.UUID, userID *uuid.UUID, req *model.FolderCreate) (*model.AssetFolder, error) {
 	slug := s.generateSlug(req.Name, "")
 
 	// 构建路径
@@ -588,7 +588,7 @@ func (s *AssetService) CreateFolder(ctx context.Context, siteID, userID uuid.UUI
 		Slug:      slug,
 		Path:      path,
 		SortOrder: req.SortOrder,
-		CreatedBy: &userID,
+		CreatedBy: userID,
 	}
 
 	if err := s.assetRepo.CreateFolder(ctx, folder); err != nil {

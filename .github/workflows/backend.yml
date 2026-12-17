@@ -3,9 +3,9 @@ name: Backend CI
 on:
   push:
     branches: [main, dev]
-    paths: ['admin/**', 'openapi/**']
+    paths: ['admin/**', 'openapi/**', 'pkg/api/**', 'cli/**']
   pull_request:
-    paths: ['admin/**', 'openapi/**']
+    paths: ['admin/**', 'openapi/**', 'pkg/api/**', 'cli/**']
 
 jobs:
   build-and-test:
@@ -39,3 +39,23 @@ jobs:
 
       - name: Test
         run: cd admin && go test -v -race ./... && cd ../openapi && go test -v -race ./...
+
+      # v1.9：共享 HTTP 客户端是独立 module（零第三方依赖，无需 postgres service）
+      - name: Build pkg/api
+        run: cd pkg/api && go build ./...
+
+      - name: Vet pkg/api
+        run: cd pkg/api && go vet ./...
+
+      - name: Test pkg/api
+        run: cd pkg/api && go test -v -race ./... -count=1
+
+      # v1.9：CLI 是独立 module（go.mod 里用 replace ../pkg/api 引共享 client，无 postgres 依赖）
+      - name: Build CLI
+        run: cd cli && go build ./...
+
+      - name: Vet CLI
+        run: cd cli && go vet ./...
+
+      - name: Test CLI
+        run: cd cli && go test -v -race ./... -count=1

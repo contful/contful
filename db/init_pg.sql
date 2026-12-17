@@ -325,7 +325,10 @@ CREATE TABLE contful_audit_logs (
     ip_address INET,
     user_agent TEXT,
     data_signature VARCHAR(128) NOT NULL DEFAULT '',
-    created_time TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- v1.9 操作主体：user=人（user_id 有值）/ token=API Token（actor_id = tokens.id，user_id 为责任人）
+    actor_type VARCHAR(16) NOT NULL DEFAULT 'user',
+    actor_id UUID
 );
 
 CREATE INDEX idx_audit_logs_site ON contful_audit_logs(site_id);
@@ -334,6 +337,8 @@ CREATE INDEX idx_audit_logs_category ON contful_audit_logs(category);
 CREATE INDEX idx_audit_logs_created ON contful_audit_logs(created_time DESC);
 CREATE INDEX idx_audit_logs_site_user_time ON contful_audit_logs(site_id, user_id, created_time DESC);
 CREATE INDEX idx_audit_logs_category_time ON contful_audit_logs(category, created_time DESC);
+-- v1.9：按操作主体查审计（actor_type + actor_id）
+CREATE INDEX idx_audit_actor ON contful_audit_logs(actor_type, actor_id);
 
 -- 审计日志防篡改触发器
 CREATE TRIGGER prevent_audit_logs_update
@@ -354,6 +359,8 @@ COMMENT ON COLUMN contful_audit_logs.ip_address IS '客户端 IP';
 COMMENT ON COLUMN contful_audit_logs.user_agent IS '客户端 User-Agent';
 COMMENT ON COLUMN contful_audit_logs.data_signature IS '审计日志完整性签名，防篡改';
 COMMENT ON COLUMN contful_audit_logs.created_time IS '日志创建时间';
+COMMENT ON COLUMN contful_audit_logs.actor_type IS '操作主体类型（v1.9）：user | token';
+COMMENT ON COLUMN contful_audit_logs.actor_id IS '操作主体 ID：user→contful_system_users.id / token→contful_tokens.id；NULL 见 user_id（历史行）';
 
 -- =============================================================================
 -- 站点表
@@ -798,6 +805,9 @@ CREATE TABLE contful_tokens (
     last_used_time TIMESTAMPTZ,
     last_used_ip INET,
     created_by UUID,
+    -- v1.9 权限范围：read|write_draft|publish|delete|schema_write（写类自动含 read）
+    -- 列默认值即回填：存量行立刻可读为 ["read"]（PG11+ 的 ADD COLUMN … DEFAULT 不重写表）
+    scopes JSONB NOT NULL DEFAULT '["read"]'::jsonb,
     created_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deleted_time TIMESTAMPTZ
@@ -826,6 +836,7 @@ COMMENT ON COLUMN contful_tokens.status IS '状态：active / expired / revoked'
 COMMENT ON COLUMN contful_tokens.last_used_time IS '最后使用时间';
 COMMENT ON COLUMN contful_tokens.last_used_ip IS '最后使用 IP';
 COMMENT ON COLUMN contful_tokens.created_by IS '创建者用户 ID';
+COMMENT ON COLUMN contful_tokens.scopes IS '权限范围（v1.9）：read|write_draft|publish|delete|schema_write；写类自动含 read';
 COMMENT ON COLUMN contful_tokens.created_time IS '创建时间';
 COMMENT ON COLUMN contful_tokens.updated_time IS '更新时间';
 COMMENT ON COLUMN contful_tokens.deleted_time IS '软删除时间';

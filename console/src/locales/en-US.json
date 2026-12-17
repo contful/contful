@@ -181,7 +181,9 @@
       "ipAddress": "IP Address",
       "userAgent": "User-Agent",
       "details": "Details",
-      "time": "Time"
+      "time": "Time",
+      "actor": "Principal",
+      "actorUser": "User"
     },
     "category": {
       "auth": "Auth",
@@ -571,7 +573,41 @@
     "exportMsg": "Click confirm to decrypt and display the full Token value.",
     "exportWarningDetail": "This Token will only be displayed once. Please save it securely!",
     "exportSuccess": "Token decrypted and displayed",
-    "lastUsedTime": "Last Used"
+    "lastUsedTime": "Last Used",
+    "scope": {
+      "read": {
+        "label": "Read content",
+        "desc": "Read content, schemas and assets"
+      },
+      "write_draft": {
+        "label": "Write draft",
+        "desc": "Create and edit entries, upload and edit assets and folders"
+      },
+      "publish": {
+        "label": "Publish",
+        "desc": "Publish and unpublish entries, and allow edits past the publish boundary"
+      },
+      "delete": {
+        "label": "Delete",
+        "desc": "Delete entries, assets and folders (still protected by reference checks)"
+      },
+      "schema_write": {
+        "label": "Edit schemas",
+        "desc": "Create, edit and delete content schemas and fields"
+      }
+    },
+    "preset": {
+      "label": "Quick presets",
+      "readOnly": "Read only",
+      "automation": "Automation",
+      "contentEditor": "Content editor"
+    },
+    "scopeAdvanced": "Advanced permissions",
+    "scopeHighRisk": "High risk",
+    "scopeHighRiskConfirm": "This permission is high risk: once granted the token can perform irreversible actions. Continue?",
+    "scopeReadImplied": "Write permissions already include read",
+    "scopeInactive": "This token is inactive. Regenerate it and re-sign to continue.",
+    "scopeEmpty": "Select at least one scope"
   },
   "settings": {
     "title": "Settings",

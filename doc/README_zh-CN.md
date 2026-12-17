@@ -171,6 +171,13 @@ docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-
 > openssl rand -hex 32
 > ```
 
+## CLI 与 MCP
+
+v1.9.0 起随仓库分发命令行工具 `contful` 与 MCP Server（`contful mcp serve`）。
+
+- [CLI 与 MCP 使用指南](cli-mcp.zh-CN.md)（安装、`contful init/status`、`.mcp.json` 示例、15 个工具与 scope 要求）
+- 集成验收脚本：`./shell/itest_v1.9.sh`
+
 ## 文档
 
 - [快速开始](https://contful.com/guide/quickstart)

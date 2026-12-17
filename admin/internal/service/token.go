@@ -10,7 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/rs/zerolog/log"
 
 	"github.com/contful/contful/admin/internal/model"
 	"github.com/contful/contful/admin/internal/crypto"
@@ -30,7 +33,15 @@ const (
 type APITokenService struct {
 	tokenRepo *repository.APITokenRepository
 	crypter   crypto.Crypter
+
+	// touchMu / lastTouch 支撑 TouchLastUsed 的「1 分钟 / token」节流（v1.9）。
+	// 进程内节流（多副本部署下最坏情况是每个副本各写一次/分钟，可接受）。
+	touchMu   sync.Mutex
+	lastTouch map[uuid.UUID]time.Time
 }
+
+// tokenTouchInterval last_used 的写库节流窗口（arch §5.2：1 分钟/token）
+const tokenTouchInterval = time.Minute
 
 // NewAPITokenService 新建服务
 // crypter: 加密器，由 NewCrypter(algorithm, secret) 创建
@@ -52,7 +63,19 @@ func (s *APITokenService) GenerateToken() (fullToken string, tokenHash string, p
 }
 
 // Create 创建 API Token
+//
+// scopes（v1.9）：未传（nil）→ 落最小权限 ["read"]；空数组 / 含未知值 → 返回
+// model 层的 scope 错误（上层 handler 映射 400），不静默丢弃也不默认放开。
 func (s *APITokenService) Create(ctx context.Context, siteID, userID uuid.UUID, req *model.APITokenCreate) (*model.APIToken, string, error) {
+	scopes, err := model.NormalizeScopes(req.Scopes)
+	if err != nil {
+		return nil, "", err
+	}
+	if scopes == nil {
+		// 缺省：最小权限默认（见 arch §3.2 / D3）
+		scopes = []string{model.ScopeRead}
+	}
+
 	fullToken, tokenHash, prefix, err := s.GenerateToken()
 	if err != nil {
 		return nil, "", err
@@ -74,6 +97,7 @@ func (s *APITokenService) Create(ctx context.Context, siteID, userID uuid.UUID, 
 		EncryptedToken: encryptedToken,
 		Status:         model.TokenStatusActive,
 		CreatedBy:      &userID,
+		Scopes:         model.StringArray(scopes),
 	}
 
 	token.ExpiresTime = nil
@@ -114,10 +138,25 @@ func (s *APITokenService) List(ctx context.Context, siteID uuid.UUID, filter *mo
 }
 
 // Update 更新 Token
+//
+// scopes（v1.9）：req.Scopes == nil（未传）→ 保持原值不动；
+// 传了就必须是合法非空集合（[] → 400，未知值 → 400）。
 func (s *APITokenService) Update(ctx context.Context, id uuid.UUID, req *model.APITokenUpdate) (*model.APIToken, error) {
 	token, err := s.tokenRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+
+	if req.Scopes != nil {
+		scopes, serr := model.NormalizeScopes(*req.Scopes)
+		if serr != nil {
+			return nil, serr
+		}
+		if scopes == nil {
+			// 指针非 nil 但内容为 nil 切片：与 [] 同义，按空集合拒绝
+			return nil, model.ErrEmptyScopes
+		}
+		token.Scopes = model.StringArray(scopes)
 	}
 
 	if req.Name != nil {
@@ -174,6 +213,78 @@ func (s *APITokenService) Validate(ctx context.Context, tokenStr string) (*model
 	s.tokenRepo.UpdateLastUsed(ctx, token.ID)
 
 	return token, nil
+}
+
+// ValidateForAuth 只读校验（v1.9 admin Token 通道鉴权用，arch §5.2）。
+//
+// 与 Validate 的区别：**没有任何写库副作用**（不改 status、不写 last_used）。
+// 鉴权基线必须是纯读 —— 拒绝/不存在/过期的请求不应产生 DB 写。
+//
+// 错误一律用 model 层哨兵包装（%w），middleware 用 errors.Is 判定：
+//
+//	model.ErrTokenAuthExpired → 401 "token expired"
+//	model.ErrTokenAuthInvalid → 401 "invalid token"（含不存在 / 已撤销 / 已软删）
+//
+// 内部原因保留在 error 文本里供日志使用（不对客户端输出原文）。
+func (s *APITokenService) ValidateForAuth(ctx context.Context, rawToken string) (*model.APIToken, error) {
+	if !strings.HasPrefix(rawToken, TokenPrefix) {
+		return nil, fmt.Errorf("%w: missing %s prefix", model.ErrTokenAuthInvalid, TokenPrefix)
+	}
+
+	sum := sha256.Sum256([]byte(rawToken))
+	tokenHash := hex.EncodeToString(sum[:])
+
+	// GetByTokenHash 自带 status = 'active' 过滤，且 APIToken 有 gorm.DeletedAt →
+	// 已撤销 / 非 active / 已软删 的行在这里统一查不到（= invalid token）。
+	token, err := s.tokenRepo.GetByTokenHash(ctx, tokenHash)
+	if err != nil {
+		return nil, fmt.Errorf("%w: lookup failed: %v", model.ErrTokenAuthInvalid, err)
+	}
+	if token.Status != model.TokenStatusActive {
+		return nil, fmt.Errorf("%w: token is %s", model.ErrTokenAuthInvalid, token.Status)
+	}
+	if token.ExpiresTime != nil && !token.ExpiresTime.IsZero() && token.ExpiresTime.Before(time.Now()) {
+		return nil, fmt.Errorf("%w: expired at %s", model.ErrTokenAuthExpired, token.ExpiresTime.Format(time.RFC3339))
+	}
+
+	return token, nil
+}
+
+// TouchLastUsed 节流更新 last_used_time / last_used_ip（v1.9，arch §5.2）。
+//
+// 契约：
+//   - **永不阻塞请求**：写库在独立 goroutine 里做（用独立 context，不用请求 ctx ——
+//     响应发出后请求 ctx 会被取消）；
+//   - **节流**：同一个 token 1 分钟内最多写一次（进程内 map + mutex）；
+//   - **失败只记日志**：last_used 不是业务事实，写失败不能影响请求结果。
+func (s *APITokenService) TouchLastUsed(ctx context.Context, t *model.APIToken, ip string) {
+	if s == nil || t == nil || s.tokenRepo == nil {
+		return
+	}
+
+	now := time.Now()
+
+	s.touchMu.Lock()
+	if s.lastTouch == nil {
+		s.lastTouch = make(map[uuid.UUID]time.Time)
+	}
+	if last, ok := s.lastTouch[t.ID]; ok && now.Sub(last) < tokenTouchInterval {
+		s.touchMu.Unlock()
+		return
+	}
+	s.lastTouch[t.ID] = now
+	s.touchMu.Unlock()
+
+	tokenID := t.ID
+	go func() {
+		// 脱离请求生命周期：请求结束后 ctx 会被取消，届时写库必然失败
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+
+		if err := s.tokenRepo.UpdateLastUsedWithIP(writeCtx, tokenID, now, ip); err != nil {
+			log.Warn().Err(err).Str("token_id", tokenID.String()).Msg("update token last_used failed")
+		}
+	}()
 }
 
 // Regenerate 重新生成 Token（保留原 Token 的 ID 和权限）

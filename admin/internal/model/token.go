@@ -35,6 +35,10 @@ const (
 type StringArray []string
 
 // Scan 实现 sql.Scanner
+//
+// 兼容 []byte 与 string：PostgreSQL 的 jsonb 在不同驱动 / 不同列类型下可能
+// 回来成 []byte（pgx 默认）或 string（text 形式），openapi 侧的 StringArray
+// 采用同一份实现，保持两端读写行为一致。
 func (s *StringArray) Scan(value interface{}) error {
 	if value == nil {
 		*s = nil
@@ -42,7 +46,11 @@ func (s *StringArray) Scan(value interface{}) error {
 	}
 	bytes, ok := value.([]byte)
 	if !ok {
-		return errors.New("type assertion to []byte failed")
+		str, okStr := value.(string)
+		if !okStr {
+			return errors.New("type assertion to []byte failed")
+		}
+		bytes = []byte(str)
 	}
 	return json.Unmarshal(bytes, s)
 }
@@ -74,6 +82,7 @@ type APIToken struct {
 	LastUsedTime    *time.Time   `json:"last_used_time,omitempty" gorm:"column:last_used_time"`
 	LastUsedIP      *string      `json:"last_used_ip,omitempty" gorm:"type:inet"`
 	CreatedBy       *uuid.UUID   `json:"created_by" gorm:"type:uuid"`
+	Scopes          StringArray  `json:"scopes" gorm:"type:jsonb;not null;default:'[\"read\"]'"` // v1.9 权限范围
 	CreatedTime     time.Time    `json:"created_time" gorm:"column:created_time;autoCreateTime"`
 	UpdatedTime     time.Time    `json:"updated_time" gorm:"column:updated_time;autoUpdateTime"`
 	DeletedAt       gorm.DeletedAt `json:"deleted_time" gorm:"column:deleted_time;index"`

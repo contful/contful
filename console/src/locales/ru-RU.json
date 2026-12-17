@@ -181,7 +181,9 @@
       "ipAddress": "IP Address",
       "userAgent": "User-Agent",
       "details": "Details",
-      "time": "Time"
+      "time": "Time",
+      "actor": "Субъект",
+      "actorUser": "Пользователь"
     },
     "category": {
       "auth": "Auth",
@@ -571,7 +573,41 @@
     "exportMsg": "Click confirm to decrypt and display the full Token value.",
     "exportWarningDetail": "This Token will only be displayed once. Please save it securely!",
     "exportSuccess": "Token decrypted and displayed",
-    "lastUsedTime": "Last Used"
+    "lastUsedTime": "Last Used",
+    "scope": {
+      "read": {
+        "label": "Чтение контента",
+        "desc": "Чтение контента, моделей и медиафайлов"
+      },
+      "write_draft": {
+        "label": "Запись черновика",
+        "desc": "Создание и изменение записей, загрузка и изменение медиафайлов и папок"
+      },
+      "publish": {
+        "label": "Публикация",
+        "desc": "Публикация и снятие с публикации, разрешение правок опубликованных записей"
+      },
+      "delete": {
+        "label": "Удаление",
+        "desc": "Удаление записей, медиафайлов и папок (защита ссылок сохраняется)"
+      },
+      "schema_write": {
+        "label": "Изменение моделей",
+        "desc": "Создание, изменение и удаление моделей контента и полей"
+      }
+    },
+    "preset": {
+      "label": "Быстрые пресеты",
+      "readOnly": "Только чтение",
+      "automation": "Автоматизация",
+      "contentEditor": "Редактор контента"
+    },
+    "scopeAdvanced": "Расширенные права",
+    "scopeHighRisk": "Высокий риск",
+    "scopeHighRiskConfirm": "Это право высокого риска: после выдачи токен сможет выполнять необратимые действия. Продолжить?",
+    "scopeReadImplied": "Права на запись уже включают чтение",
+    "scopeInactive": "Срок действия токена истёк или он отозван. Перегенерируйте его и войдите заново.",
+    "scopeEmpty": "Выберите хотя бы одну область прав"
   },
   "settings": {
     "title": "Settings",
