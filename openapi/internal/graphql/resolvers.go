@@ -40,6 +40,11 @@ func (r *Resolver) contentSchemasResolver(ctx context.Context, siteID uuid.UUID)
 }
 
 // entryListResolver 分页查询条目列表
+//
+// orderBy 接受 GraphQL 风格（"createdAt_DESC"，即参数的 DefaultValue）与 SQL 风格
+// （"created_time DESC"，老客户端的既有用法），统一由 normalizeOrderBy 收敛到
+// contful_entries 的列名白名单后再交给 repository（v1.7.1 修复：
+// 此前 DefaultValue 被原样拼进 ORDER BY → `column "createdat_desc" does not exist`）。
 func (r *Resolver) entryListResolver(
 	c context.Context,
 	siteID uuid.UUID,
@@ -76,10 +81,10 @@ func (r *Resolver) entryListResolver(
 		filterStatus = "" // all
 	}
 
-	// 查询条目
+	// 查询条目（orderBy 先过白名单，绝不把原始输入拼进 ORDER BY）
 	entries, err := r.entryRepo.List(c, siteID, cs.ID, &repository.GraphQLFilter{
 		Status: filterStatus,
-		Order:  orderBy,
+		Order:  normalizeOrderBy(orderBy),
 		Limit:  first,
 		After:  after,
 	})
@@ -234,14 +239,14 @@ func (r *Resolver) entryToMap(entry *repository.Entry, fields []repository.Field
 	}
 
 	result := map[string]interface{}{
-		"_id":            entry.ID.String(),
-		"_status":        entry.Status,
-		"_createdTime":   entry.CreatedTime,
-		"_updatedTime":   entry.UpdatedTime,
-		"_publishedTime": entry.PublishedTime,
-		"_seoTitle":      entry.SeoTitle,
+		"_id":             entry.ID.String(),
+		"_status":         entry.Status,
+		"_createdTime":    entry.CreatedTime,
+		"_updatedTime":    entry.UpdatedTime,
+		"_publishedTime":  entry.PublishedTime,
+		"_seoTitle":       entry.SeoTitle,
 		"_seoDescription": entry.SeoDescription,
-		"_version":       entry.Version,
+		"_version":        entry.Version,
 	}
 
 	// 从 Values 中提取 slug（如果存在 slug 字段）

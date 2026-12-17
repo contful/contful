@@ -5,6 +5,31 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.7.1] - 2026-12-17
+
+> 修补 v1.7.0 联调时暴露的 2 个 **pre-existing** GraphQL 缺陷（v1.6.11 起就存在）：
+> 一个让「不传 `orderBy` 的列表查询」必然 SQL 报错，一个让含 `-` 的 slug 打挂**整站** GraphQL schema。
+> 两处都只动 openapi 的 GraphQL 层，REST / admin 行为不变。
+
+### Fixed
+
+- **GraphQL `orderBy` 默认值被当成 SQL 列名**：列表查询不传 `orderBy` 时，参数默认值
+  `createdAt_DESC` 被原样拼进 `ORDER BY` → `ERROR: column "createdat_desc" does not exist (SQLSTATE 42703)`，
+  即**任何不传 `orderBy` 的列表查询都是错的**。现引入列名白名单归一化（`normalizeOrderBy`）：
+  GraphQL 风格 `createdAt_DESC` → `created_time DESC`；**老客户端传 `created_time DESC` 原样可用**；
+  支持逗号分隔多列；未识别字段被丢弃并回落默认排序（同时收掉了 `orderBy` 原样拼接的注入面）。
+  参数的 `DefaultValue` 保持不变（仍是 `createdAt_DESC`，introspection 契约零变更）
+- **GraphQL 类型名 / query 字段名含 `-` 导致整站 schema 构建失败**：content schema 的 slug 允许
+  kebab-case（`^[a-z][a-z0-9-]*$`），但 GraphQL 标识符必须匹配 `^[_a-zA-Z][_a-zA-Z0-9]*$` →
+  带 `-` 的 slug（如 `itest-article`）让 `graphql.NewSchema` 报
+  `Names must match ... but "itest-articleBySlug" does not.`，**该站点所有 GraphQL 查询全部不可用**。
+  现将 slug 转为合法标识符并保证全局唯一：`itest-article` → 字段 `itestArticle` /
+  `itestArticleBySlug` / `itestArticleById`、类型 `ItestArticle`；**合法 slug 的字段名完全不变**
+  （`itestarticle` 仍是 `itestarticle`，零回归）。撞名（如 `a-b` 与 `a_b` 都派生类型 `AB`）由分配器
+  追加数字后缀去重（`AB2`），并预置内置字段/类型（`_schemas` / `Query` / `PageInfo` / `Asset` /
+  `RelationRef` / `ContentSchemaInfo` / `Site`）与派生名（`*BySlug` / `*ById` / `*Connection`）不冲突。
+  顺带：自定义字段名含 `-` 或为空时不再让整张 schema 构建失败（前者以合法名注册并用 Resolver 读回原始 key）
+
 ## [1.7.0] - 2026-12-17
 
 > 本版本聚焦「**relation populate 读侧展开**」：列表/详情一次请求带出被引用条目的摘要，
