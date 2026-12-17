@@ -303,29 +303,64 @@ func (r *AssetRepository) UpdateFolder(ctx context.Context, folder *model.AssetF
 	return r.db.WithContext(ctx).Save(folder).Error
 }
 
-// DeleteFolder 删除文件夹（递归删除子文件夹和资源）
-func (r *AssetRepository) DeleteFolder(ctx context.Context, id uuid.UUID) error {
+// deleteFolderTreeAssetsSQL 软删「某文件夹 + 它的全部子孙文件夹」下的所有资源。
+//
+// 递归 CTE 的形状与 CountReferencedInFolder 保持一致（同一个 folder_tree）：
+// 删除范围与「引用拦截范围」必须覆盖同一棵树，否则又会回到「拦得比删得多」的错位。
+// 站点从根行向下继承（c.site_id = t.site_id），即使 parent_id 串成脏数据也不会跨站删；
+// 资源侧再加一道 `site_id = ?`（v1.9.2 M2/L6）：`folder_id` 指向本树但自身 `site_id` 属于
+// 别的站点的脏数据不会被误删 —— 与 CountReferencedInFolder 的 `a.site_id = ?` 同口径。
+// 占位符 2 个：根文件夹 id + siteID。
+const deleteFolderTreeAssetsSQL = `
+	WITH RECURSIVE folder_tree AS (
+		SELECT f.id, f.site_id FROM contful_asset_folders f
+		WHERE f.id = ? AND f.deleted_time IS NULL
+		UNION ALL
+		SELECT c.id, c.site_id FROM contful_asset_folders c
+		JOIN folder_tree t ON c.parent_id = t.id
+		WHERE c.site_id = t.site_id AND c.deleted_time IS NULL
+	)
+	UPDATE contful_assets SET deleted_time = now()
+	WHERE deleted_time IS NULL
+		AND site_id = ?
+		AND folder_id IN (SELECT id FROM folder_tree)`
+
+// deleteFolderTreeSQL 软删文件夹树本身（根 + 全部子孙）。
+//
+// 占位符 1 个：根文件夹 id（`id` 是主键，站点已在 CTE 里向下继承，无需再传 siteID）。
+const deleteFolderTreeSQL = `
+	WITH RECURSIVE folder_tree AS (
+		SELECT f.id, f.site_id FROM contful_asset_folders f
+		WHERE f.id = ? AND f.deleted_time IS NULL
+		UNION ALL
+		SELECT c.id, c.site_id FROM contful_asset_folders c
+		JOIN folder_tree t ON c.parent_id = t.id
+		WHERE c.site_id = t.site_id AND c.deleted_time IS NULL
+	)
+	UPDATE contful_asset_folders SET deleted_time = now()
+	WHERE deleted_time IS NULL AND id IN (SELECT id FROM folder_tree)`
+
+// DeleteFolder 删除文件夹（递归删除**任意深度**的子孙文件夹与其中的全部资源）。
+//
+// v1.9.2（A2）：此前只递归一层 —— 查 `parent_id = id` 的直接子文件夹逐个删，再删
+// `folder_id = id` 的直属资源，孙级（及更深）的子文件夹与其中的资源会**残留**（孤儿数据，
+// 且这些资源仍占着 used_count）。改为递归 CTE：一棵 folder_tree 覆盖任意深度，两条 UPDATE
+// （资源 → 文件夹）在同一个事务里，任一步失败整体回滚。
+//
+// 语义与既有实现保持一致：
+//   - 软删（`deleted_time = now()`，等价于 gorm.DeletedAt 的 Delete）——不硬删文件行；
+//   - 引用保护不在这里（由 service.DeleteFolder 先用 CountReferencedInFolder 拦）；
+//   - 站点归属校验也不在这里（同上，service 先校验 folder.SiteID），但 siteID 仍下传：
+//     资源侧 UPDATE 带 `site_id = ?`（与 CountReferencedInFolder 同口径，v1.9.2 L6）。
+func (r *AssetRepository) DeleteFolder(ctx context.Context, siteID uuid.UUID, id uuid.UUID) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// 1. 获取所有子文件夹 ID
-		var childIDs []uuid.UUID
-		if err := tx.Model(&model.AssetFolder{}).Where("parent_id = ?", id).Pluck("id", &childIDs).Error; err != nil {
+		// 1. 先删树内资源（含子孙文件夹下的），再删文件夹树
+		if err := tx.Exec(deleteFolderTreeAssetsSQL, id, siteID).Error; err != nil {
 			return err
 		}
 
-		// 2. 递归删除子文件夹
-		for _, childID := range childIDs {
-			if err := tx.Delete(&model.AssetFolder{}, "id = ?", childID).Error; err != nil {
-				return err
-			}
-		}
-
-		// 3. 删除该文件夹下的所有资源
-		if err := tx.Where("folder_id = ?", id).Delete(&model.Asset{}).Error; err != nil {
-			return err
-		}
-
-		// 4. 删除文件夹本身
-		return tx.Delete(&model.AssetFolder{}, "id = ?", id).Error
+		// 2. 删文件夹树本身（根 + 全部子孙）
+		return tx.Exec(deleteFolderTreeSQL, id).Error
 	})
 }
 

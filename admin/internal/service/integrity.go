@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/contful/contful/admin/internal/audit"
+	"github.com/contful/contful/admin/internal/crypto"
 	"github.com/contful/contful/admin/internal/model"
+	"github.com/google/uuid"
 )
 
 // contextKey IntegrityService 在 context 中的 key
@@ -26,15 +28,15 @@ const integrityKey contextKey = "integrity_service"
 // SignaturePayload 签名载荷结构（存储在 data_signature 列）
 type SignaturePayload struct {
 	Alg         string `json:"alg"`          // 算法: "HMAC-SHA256"
-	CreatedAt   string `json:"created_at"`  // 签名时间
-	SignedBy    string `json:"signed_by"`   // 签名者
+	CreatedAt   string `json:"created_at"`   // 签名时间
+	SignedBy    string `json:"signed_by"`    // 签名者
 	PayloadHash string `json:"payload_hash"` // SHA-256(Canonical Payload)
-	Signature   string `json:"signature"`   // HMAC-SHA256 签名
+	Signature   string `json:"signature"`    // HMAC-SHA256 签名
 }
 
 // VerifyResult 验签结果
 type VerifyResult struct {
-	Valid       *bool  `json:"valid,omitempty"`         // nil = 未签名
+	Valid       *bool  `json:"valid,omitempty"` // nil = 未签名
 	Alg         string `json:"alg,omitempty"`
 	CreatedAt   string `json:"created_at,omitempty"`
 	PayloadHash string `json:"payload_hash,omitempty"`
@@ -44,18 +46,56 @@ type VerifyResult struct {
 // IntegrityService 数据完整性签名服务（站点级别）
 type IntegrityService struct {
 	siteID     uuid.UUID
-	signingKey []byte // 解密后的 HMAC 密钥
-	alg        string // "HMAC-SHA256" 或 "SM3withSM2"
+	signingKey []byte        // 解密后的 HMAC 密钥
+	alg        string        // "HMAC-SHA256" 或 "HMAC-SM3"
+	hasher     crypto.Hasher // 审计行签名的哈希器：nil = 回退 SHA-256（rsa 模式）
+}
+
+// 签名算法名（写侧 audit.SignAuditRow 与读侧 VerifyAuditLog 共用同一份判定）
+const (
+	// AlgHMACSHA256 默认算法（crypto_mode=rsa）
+	AlgHMACSHA256 = "HMAC-SHA256"
+	// AlgHMACSM3 国密算法（crypto_mode=sm）：HMAC-SM3
+	AlgHMACSM3 = "HMAC-SM3"
+)
+
+// IntegrityAlgForCryptoMode 按 crypto_mode 给出**验签**算法名。
+//
+// v1.9.2（H1）：写侧（GORM 回调）按注入的 crypto.Hasher 算签名，sm 模式下是 HMAC-SM3；
+// 读侧如果固定 HMAC-SHA256，国密模式下的**合法行**会报 signature_invalid（v1.9.1 是
+// not_signed，v1.9.2 修好 A1 之后变成假阳性）。算法名必须跟着 crypto_mode 走。
+func IntegrityAlgForCryptoMode(cryptoMode string) string {
+	if cryptoMode == crypto.ModeSM {
+		return AlgHMACSM3
+	}
+	return AlgHMACSHA256
+}
+
+// hasherForAlg 按算法名选哈希器：HMAC-SM3 → SM3；其余（含 HMAC-SHA256 / 空）→ nil。
+//
+// 返回 nil 表示「回退 SHA-256」（由 IntegrityService.hmac 走标准库 hmac.New(sha256.New, ...)）。
+// crypto.SM3Hasher 与写侧注入的 Hasher（crypto_mode=sm 时是 SM3 实现）算出的 HMAC 逐字节相同。
+func hasherForAlg(alg string) crypto.Hasher {
+	if alg == AlgHMACSM3 {
+		return &crypto.SM3Hasher{}
+	}
+	return nil
 }
 
 // NewIntegrityService 创建 IntegrityService（从配置中心读取签名密钥）
+//
+// alg 决定审计行验签用哪个哈希器（见 IntegrityAlgForCryptoMode）；HMAC-SHA256（或空）
+// 时不注入 hasher，走标准库 SHA-256 —— 与 v1.9.1 的 rsa 模式行为逐字节一致。
 func NewIntegrityService(siteID uuid.UUID, signingKeyHex string, alg string) (*IntegrityService, error) {
+	hasher := hasherForAlg(alg)
+
 	if signingKeyHex == "" {
 		// 密钥不存在，签名功能关闭
 		return &IntegrityService{
 			siteID:     siteID,
 			signingKey: nil,
 			alg:        alg,
+			hasher:     hasher,
 		}, nil
 	}
 
@@ -71,6 +111,7 @@ func NewIntegrityService(siteID uuid.UUID, signingKeyHex string, alg string) (*I
 		siteID:     siteID,
 		signingKey: key,
 		alg:        alg,
+		hasher:     hasher,
 	}, nil
 }
 
@@ -133,18 +174,31 @@ func (s *IntegrityService) SignAsset(asset *model.Asset) error {
 	})
 }
 
-// SignAuditLog 为 AuditLog 生成签名（强制，存储 hex HMAC-SHA256）
+// SignAuditLog 为 AuditLog 生成签名（强制，存储 hex HMAC）
+//
+// v1.9.2（H1）：哈希器跟 s.hasher 走（sm → SM3），与写侧 audit.SignAuditRow 同一份实现。
 func (s *IntegrityService) SignAuditLog(log *model.AuditLog) error {
 	if !s.IsEnabled() {
 		log.DataSignature = ""
 		return nil
 	}
 	payload := s.buildAuditCanonicalPayload(log)
-
-	mac := hmac.New(sha256.New, s.signingKey)
-	mac.Write([]byte(payload))
-	log.DataSignature = hex.EncodeToString(mac.Sum(nil))
+	log.DataSignature = hex.EncodeToString(s.hmac([]byte(payload)))
 	return nil
+}
+
+// hmac 计算审计行签名用的 HMAC 原始字节。
+//
+// s.hasher 非 nil（国密 SM3）时用它；nil 时走标准库 SHA-256 —— 与 v1.9.1 逐字节一致。
+// 写侧（audit.SignAuditRow）用的是同一把 key + 同一个哈希器 + 同一份 payload，
+// 任一处不一致就会让 /integrity/verify?entity=audit_log 对合法行报 signature_invalid。
+func (s *IntegrityService) hmac(payload []byte) []byte {
+	if s.hasher != nil {
+		return s.hasher.HMAC(s.signingKey, payload)
+	}
+	mac := hmac.New(sha256.New, s.signingKey)
+	mac.Write(payload)
+	return mac.Sum(nil)
 }
 
 // VerifyEntry 验签 Entry
@@ -165,7 +219,9 @@ func (s *IntegrityService) VerifyAsset(asset *model.Asset) (*VerifyResult, error
 	return s.verify(asset.ID.String(), payload, asset.DataSignature)
 }
 
-// VerifyAuditLog 验签 AuditLog（对比 hex HMAC-SHA256）
+// VerifyAuditLog 验签 AuditLog（对比 hex HMAC）
+//
+// v1.9.2（H1）：哈希器跟 s.hasher 走（crypto_mode=sm → HMAC-SM3，rsa → HMAC-SHA256）。
 func (s *IntegrityService) VerifyAuditLog(log *model.AuditLog) (*VerifyResult, error) {
 	if !s.IsEnabled() {
 		return &VerifyResult{Valid: nil, Reason: "not_enabled"}, nil
@@ -175,9 +231,7 @@ func (s *IntegrityService) VerifyAuditLog(log *model.AuditLog) (*VerifyResult, e
 	}
 
 	payload := s.buildAuditCanonicalPayload(log)
-	mac := hmac.New(sha256.New, s.signingKey)
-	mac.Write([]byte(payload))
-	expectedSig := hex.EncodeToString(mac.Sum(nil))
+	expectedSig := hex.EncodeToString(s.hmac([]byte(payload)))
 
 	if subtle.ConstantTimeCompare([]byte(log.DataSignature), []byte(expectedSig)) != 1 {
 		return &VerifyResult{
@@ -305,30 +359,13 @@ func (s *IntegrityService) buildAssetCanonicalPayload(asset *model.Asset) string
 	return string(payload)
 }
 
-// buildAuditCanonicalPayload 构建 AuditLog 规范载荷
+// buildAuditCanonicalPayload 构建 AuditLog 规范载荷。
+//
+// v1.9.2（A1）：实现下沉到 audit.CanonicalAuditPayload —— **唯一事实源**，写侧（GORM
+// BeforeCreate 回调加签）与读侧（这里，验签）共用同一份，避免两边口径再漂。
+// 输出与 v1.9.1 逐字节一致（map 由 json.Marshal 按 key 字典序输出），既有验签结论不变。
 func (s *IntegrityService) buildAuditCanonicalPayload(log *model.AuditLog) string {
-	canonical := map[string]any{
-		"id":             log.ID.String(),
-		"action":        log.Action,
-		"resource_type": log.ResourceType,
-		"level":         string(log.Level),
-		"category":      string(log.Category),
-		"details":       log.Details,
-		"ip_address":    log.IPAddress,
-		"created_time":  log.CreatedTime,
-	}
-	if log.SiteID != nil {
-		canonical["site_id"] = log.SiteID.String()
-	}
-	if log.UserID != nil {
-		canonical["user_id"] = log.UserID.String()
-	}
-	if log.ResourceID != nil {
-		canonical["resource_id"] = log.ResourceID.String()
-	}
-
-	payload, _ := json.Marshal(canonical)
-	return string(payload)
+	return audit.CanonicalAuditPayload(log)
 }
 
 // ============ 签名/验签核心 ============
@@ -353,7 +390,7 @@ func (s *IntegrityService) sign(entityID, payload string, setSig func(model.JSON
 
 	setSig(model.JSONB{
 		"alg":          s.alg,
-		"created_at":    now,
+		"created_at":   now,
 		"signed_by":    s.alg,
 		"payload_hash": payloadHash,
 		"signature":    sigHex,
@@ -459,5 +496,3 @@ func (s *IntegrityService) isZero(v any) bool {
 		return false
 	}
 }
-
-

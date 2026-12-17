@@ -400,7 +400,11 @@
     "folders": "文件夹",
     "allFiles": "全部文件",
     "selectFolder": "上传到",
-    "noFolder": "根目录"
+    "noFolder": "根目录",
+    "blockedTitle": "无法删除",
+    "blockedTip": "以下资源正被内容引用，无法删除：",
+    "blockedRefCount": "{count} 处引用",
+    "blockedFolderTip": "文件夹内有 {count} 个资源正被内容引用，无法删除"
   },
   "mediaInput": {
     "select": "选择资源",

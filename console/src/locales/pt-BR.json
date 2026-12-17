@@ -400,7 +400,11 @@
     "folders": "Folders",
     "allFiles": "All Files",
     "selectFolder": "Upload to",
-    "noFolder": "Root"
+    "noFolder": "Root",
+    "blockedTitle": "Não é possível excluir",
+    "blockedTip": "Os seguintes recursos ainda estão referenciados por conteúdo e não podem ser excluídos:",
+    "blockedRefCount": "{count} referências",
+    "blockedFolderTip": "{count} recursos nesta pasta ainda estão referenciados por conteúdo e não podem ser excluídos"
   },
   "mediaInput": {
     "select": "Selecionar recurso",

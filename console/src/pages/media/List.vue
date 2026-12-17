@@ -17,6 +17,7 @@ import {
   type FolderResponse,
 } from '@/api/asset'
 import { showError, showSuccess } from '@/utils/request'
+import { extractBlocked, type BlockedInfo } from '@/utils/asset-blocked'
 
 function handleError(err: unknown) {
   if (err instanceof Error) {
@@ -176,6 +177,24 @@ const handleCreateFolder = async () => {
   }
 }
 
+// 删除被「引用保护」拦下时的明细弹窗（v1.9.2 A4）
+const blockedVisible = ref(false)
+const blockedInfo = ref<BlockedInfo | null>(null)
+
+// handleDeleteError 删除失败：409 且带引用明细 → 弹明细；其余 → 通用报错。
+//
+// v1.9.2 之前一律 handleError(error)：后端 409 的 msg 只说「资源正被 N 处内容引用，无法删除」，
+// 用户看不到**被哪几条内容引用**（响应里 data.blocked[] 被丢掉了），无法自救。
+function handleDeleteError(error: unknown) {
+  const info = extractBlocked(error)
+  if (info) {
+    blockedInfo.value = info
+    blockedVisible.value = true
+    return
+  }
+  handleError(error)
+}
+
 // 删除文件 — DialogPlugin.confirm
 const confirmDelete = (asset: Asset) => {
   DialogPlugin.confirm({
@@ -188,7 +207,7 @@ const confirmDelete = (asset: Asset) => {
         showSuccess(t('media.deleteSuccess'))
         await loadAssets()
       } catch (error) {
-        handleError(error)
+        handleDeleteError(error)
       }
     },
   })
@@ -502,6 +521,35 @@ onMounted(() => {
       </div>
     </t-dialog>
 
+    <!-- 删除被引用保护拦下（409）的明细弹窗（v1.9.2 A4） -->
+    <t-dialog
+      v-model:visible="blockedVisible"
+      :header="t('media.blockedTitle')"
+      :width="480"
+      :confirm-btn="{ content: t('common.close') as string }"
+      :cancel-btn="null"
+      @close="blockedVisible = false"
+    >
+      <template v-if="blockedInfo">
+        <p class="blocked-summary">
+          {{ blockedInfo.message || t('media.blockedTip') }}
+        </p>
+
+        <!-- 资源形态：列出被引用的资源（used_count 降序，后端已排好） -->
+        <ul v-if="blockedInfo.kind === 'assets' && blockedInfo.blocked.length > 0" class="blocked-list">
+          <li v-for="item in blockedInfo.blocked" :key="item.asset_id" class="blocked-item">
+            <span class="blocked-name" :title="item.name">{{ item.name }}</span>
+            <span class="blocked-count">{{ t('media.blockedRefCount', { count: item.used_count }) }}</span>
+          </li>
+        </ul>
+
+        <!-- 文件夹形态：只有数量（后端不列 blocked[]，数量可能很大） -->
+        <p v-else-if="blockedInfo.kind === 'folder'" class="blocked-folder-tip">
+          {{ t('media.blockedFolderTip', { count: blockedInfo.blockedCount }) }}
+        </p>
+      </template>
+    </t-dialog>
+
     <!-- 新建文件夹弹窗 — t-dialog + t-form -->
     <t-dialog
       v-model:visible="showNewFolderModal"
@@ -792,6 +840,58 @@ onMounted(() => {
 
 .upload-hint {
   font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+/* === 删除被引用保护拦下（409）的明细弹窗（v1.9.2 A4） === */
+.blocked-summary {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: var(--color-text-primary);
+}
+
+.blocked-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.blocked-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.blocked-item:last-child {
+  border-bottom: none;
+}
+
+.blocked-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+}
+
+.blocked-count {
+  flex-shrink: 0;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.blocked-folder-tip {
+  margin: 0;
+  font-size: 13px;
   color: var(--color-text-secondary);
 }
 </style>

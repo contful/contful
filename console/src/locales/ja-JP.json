@@ -400,7 +400,11 @@
     "folders": "Folders",
     "allFiles": "All Files",
     "selectFolder": "Upload to",
-    "noFolder": "Root"
+    "noFolder": "Root",
+    "blockedTitle": "削除できません",
+    "blockedTip": "以下のアセットはコンテンツから参照されているため削除できません：",
+    "blockedRefCount": "{count} 件の参照",
+    "blockedFolderTip": "このフォルダ内の {count} 件のアセットがコンテンツから参照されているため削除できません"
   },
   "mediaInput": {
     "select": "素材を選択",

@@ -19,8 +19,8 @@ import (
 
 	"github.com/contful/contful/admin/internal/model"
 	"github.com/contful/contful/admin/internal/repository"
-	"github.com/rs/zerolog/log"
 	"github.com/contful/contful/admin/internal/storage"
+	"github.com/rs/zerolog/log"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -28,32 +28,32 @@ import (
 
 // 常见 MIME 类型
 var mimeTypeMap = map[string]model.AssetType{
-	"image/jpeg":              model.AssetTypeImage,
-	"image/png":               model.AssetTypeImage,
-	"image/gif":               model.AssetTypeImage,
-	"image/webp":              model.AssetTypeImage,
-	"image/svg+xml":           model.AssetTypeImage,
-	"image/bmp":               model.AssetTypeImage,
-	"image/tiff":              model.AssetTypeImage,
-	"video/mp4":               model.AssetTypeVideo,
-	"video/mpeg":              model.AssetTypeVideo,
-	"video/webm":              model.AssetTypeVideo,
-	"video/quicktime":        model.AssetTypeVideo,
-	"video/x-msvideo":         model.AssetTypeVideo,
-	"audio/mpeg":              model.AssetTypeAudio,
-	"audio/wav":               model.AssetTypeAudio,
-	"audio/ogg":               model.AssetTypeAudio,
-	"audio/webm":             model.AssetTypeAudio,
-	"audio/aac":               model.AssetTypeAudio,
-	"application/pdf":         model.AssetTypeDocument,
-	"application/msword":      model.AssetTypeDocument,
+	"image/jpeg":         model.AssetTypeImage,
+	"image/png":          model.AssetTypeImage,
+	"image/gif":          model.AssetTypeImage,
+	"image/webp":         model.AssetTypeImage,
+	"image/svg+xml":      model.AssetTypeImage,
+	"image/bmp":          model.AssetTypeImage,
+	"image/tiff":         model.AssetTypeImage,
+	"video/mp4":          model.AssetTypeVideo,
+	"video/mpeg":         model.AssetTypeVideo,
+	"video/webm":         model.AssetTypeVideo,
+	"video/quicktime":    model.AssetTypeVideo,
+	"video/x-msvideo":    model.AssetTypeVideo,
+	"audio/mpeg":         model.AssetTypeAudio,
+	"audio/wav":          model.AssetTypeAudio,
+	"audio/ogg":          model.AssetTypeAudio,
+	"audio/webm":         model.AssetTypeAudio,
+	"audio/aac":          model.AssetTypeAudio,
+	"application/pdf":    model.AssetTypeDocument,
+	"application/msword": model.AssetTypeDocument,
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": model.AssetTypeDocument,
 	"application/vnd.ms-excel": model.AssetTypeDocument,
 	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": model.AssetTypeDocument,
-	"text/plain":              model.AssetTypeFile,
-	"text/csv":                model.AssetTypeFile,
-	"application/json":        model.AssetTypeFile,
-	"application/zip":         model.AssetTypeFile,
+	"text/plain":                   model.AssetTypeFile,
+	"text/csv":                     model.AssetTypeFile,
+	"application/json":             model.AssetTypeFile,
+	"application/zip":              model.AssetTypeFile,
 	"application/x-rar-compressed": model.AssetTypeFile,
 }
 
@@ -134,7 +134,6 @@ func (s *AssetService) ServeFile(ctx context.Context, siteID uuid.UUID, key stri
 	return reader, mimeType, nil
 }
 
-
 // Upload 上传资源
 func (s *AssetService) Upload(ctx context.Context, siteID uuid.UUID, userID *uuid.UUID, file *multipart.FileHeader, folderID *uuid.UUID, alt, title string) (*model.Asset, error) {
 	// 打开文件
@@ -196,25 +195,25 @@ func (s *AssetService) Upload(ctx context.Context, siteID uuid.UUID, userID *uui
 
 	// 创建资源记录
 	asset := &model.Asset{
-		ID:            uuid.New(),
-		SiteID:        siteID,
-		FolderID:      folderID,
-		UUID:          uuid.New().String(),
-		Name:          s.generateSlug(filepath.Base(file.Filename), ext),
-		OriginalName:  file.Filename,
-		Slug:          s.generateSlug(filepath.Base(file.Filename), ext),
-		Type:          assetType,
-		MimeType:      mimeType,
-		Extension:     strings.TrimPrefix(ext, "."),
-		Size:          file.Size,
-		Path:          storageKey,
-		URL:           objectInfo.URL,
-		Alt:           alt,
-		Title:         title,
-		Visibility:    model.AssetVisibilityPrivate,
-		FileHash:      fileHash,
-		Disk:          s.storageProvider.Name(),
-		CreatedBy:     userID,
+		ID:           uuid.New(),
+		SiteID:       siteID,
+		FolderID:     folderID,
+		UUID:         uuid.New().String(),
+		Name:         s.generateSlug(filepath.Base(file.Filename), ext),
+		OriginalName: file.Filename,
+		Slug:         s.generateSlug(filepath.Base(file.Filename), ext),
+		Type:         assetType,
+		MimeType:     mimeType,
+		Extension:    strings.TrimPrefix(ext, "."),
+		Size:         file.Size,
+		Path:         storageKey,
+		URL:          objectInfo.URL,
+		Alt:          alt,
+		Title:        title,
+		Visibility:   model.AssetVisibilityPrivate,
+		FileHash:     fileHash,
+		Disk:         s.storageProvider.Name(),
+		CreatedBy:    userID,
 	}
 
 	// 如果是图片，尝试获取尺寸
@@ -334,9 +333,28 @@ func (s *AssetService) getImageDimensions(data []byte, ext string) (width, heigh
 	return 0, 0, false
 }
 
-// Get 获取资源
-func (s *AssetService) Get(ctx context.Context, id uuid.UUID) (*model.Asset, error) {
-	return s.assetRepo.GetByID(ctx, id)
+// Get 获取资源（v1.9.2 A3：带站点归属校验）。
+//
+// 站点归属口径与 Delete 系列一致（v1.8.0 / F9 / 共享知识第 21 条）：
+// 不在本站 / 已软删 / 不存在 → ErrAssetNotFound（handler 404，**同一响应**，不泄露存在性）。
+// v1.9.1 之前这里直接 GetByID（只按 id 查），跨站读得到别人的资源。
+func (s *AssetService) Get(ctx context.Context, siteID uuid.UUID, id uuid.UUID) (*model.Asset, error) {
+	return s.getAssetInSite(ctx, siteID, id)
+}
+
+// getAssetInSite 按站点归属取单个资源 —— 单资源读写共用的唯一取数入口。
+//
+// 走 assetRepo.GetByIDsAndSite（强制站点隔离 + 软删过滤，v1.8.0 T02 的唯一入口），
+// 查不到即 ErrAssetNotFound（不存在 / 跨站 / 已软删三者同一结果）。
+func (s *AssetService) getAssetInSite(ctx context.Context, siteID uuid.UUID, id uuid.UUID) (*model.Asset, error) {
+	assets, err := s.assetRepo.GetByIDsAndSite(ctx, siteID, []uuid.UUID{id})
+	if err != nil {
+		return nil, err
+	}
+	if len(assets) == 0 {
+		return nil, ErrAssetNotFound
+	}
+	return &assets[0], nil
 }
 
 // List 列出资源
@@ -359,9 +377,12 @@ func (s *AssetService) List(ctx context.Context, siteID uuid.UUID, filter *model
 	}, nil
 }
 
-// Update 更新资源
-func (s *AssetService) Update(ctx context.Context, id uuid.UUID, req *model.AssetUpdate) (*model.Asset, error) {
-	asset, err := s.assetRepo.GetByID(ctx, id)
+// Update 更新资源（v1.9.2 A3：带站点归属校验）。
+//
+// 站点归属口径与 Get / Delete 一致：不在本站 / 已软删 / 不存在 → ErrAssetNotFound（404，同一响应）。
+// v1.9.1 之前这里直接 GetByID（只按 id 查），跨站能改别人的资源元信息。
+func (s *AssetService) Update(ctx context.Context, siteID uuid.UUID, id uuid.UUID, req *model.AssetUpdate) (*model.Asset, error) {
+	asset, err := s.getAssetInSite(ctx, siteID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -672,9 +693,9 @@ func (s *AssetService) UpdateFolder(ctx context.Context, id uuid.UUID, req *mode
 //   - 文件夹（含子孙文件夹）内 used_count > 0 的资源数 > 0 且 !force → *AssetInUseError（409）；
 //   - force=true → 照旧删除（记 Warn 日志）。
 //
-// ⚠️ 已知边界（U5 / N-1）：仓库层的 DeleteFolder 只递归一层子文件夹，本次的拦截范围
-// （CountReferencedInFolder 用递归 CTE）**覆盖得比删除范围更广**——即多拦不会漏删，
-// 但文件夹删除本身仍可能残留孙级资源，属既有缺陷，本期不修（另开 issue）。
+// v1.9.2（A2）：仓库层的 DeleteFolder 已改为递归 CTE（覆盖任意深度），
+// 与这里的 CountReferencedInFolder 覆盖同一棵 folder_tree —— v1.9.1 的 U5 / N-1
+// （「拦得比删得深」、孙级资源残留）已修，两处范围不再错位。
 func (s *AssetService) DeleteFolder(ctx context.Context, siteID uuid.UUID, id uuid.UUID, force bool) error {
 	folder, err := s.assetRepo.GetFolderByID(ctx, id)
 	if err != nil {
@@ -703,5 +724,5 @@ func (s *AssetService) DeleteFolder(ctx context.Context, siteID uuid.UUID, id uu
 			Msg("asset folder deleted with force=true while containing referenced assets")
 	}
 
-	return s.assetRepo.DeleteFolder(ctx, id)
+	return s.assetRepo.DeleteFolder(ctx, siteID, id)
 }
