@@ -276,26 +276,44 @@ func TestScopeParityClientHasNoWhitelist(t *testing.T) {
 // （"PermissionScope admin 权限串 → scope 白名单"），裸字符串查找会命中注释。
 var permScopeDeclRe = regexp.MustCompile(`(?m)^\s*(?:var\s+)?PermissionScope\s*=\s*map\[string\]string\s*\{`)
 
+// commentRe Go 的行注释 `//` 与块注释 `/* */`。
+//
+// 两种都要剥：注释里可能出现**配平不上**的花括号（`// 见 {a} 表`、`/* 上一节结束 } */`），
+// 无论花括号配平还是非贪婪切片都会因此提前收尾 → 后面的条目逃出两道解析守卫
+// （strict 与 loose 同步变小，`loose == strict` 仍成立 → 静默只校验前半截）。
+// 实测：在 map 体里插一行 `/* 上一节结束 } */` 会把 10 条缩到 3 条都被校验，
+// 第 8 条的坏 value 就此漏检。
+// 安全性：已核对 scope.go 里没有任何字符串字面量含 `//` 或 `/*`，剥离不会切断值。
+// `(?s:...)` 是 RE2 的作用域 flag（让 `.*?` 跨行匹配块注释）。
+var commentRe = regexp.MustCompile(`(?m)//.*$|(?s:/\*.*?\*/)`)
+
 // permScopeBlock 取出 PermissionScope 的 map 字面量（花括号配平，含两端花括号）。
 //
 // 为什么必须在**块内**统计：未来 scope.go 里若新增另一个「字符串 → Scope 常量」的
 // map（label 表 / 反向表之类），全文件统计的粗正则会把它也算进去 → 又变成误报 FAIL，
 // 而且报错文案会误导人去「放宽字符集」。块作用域同时避免误报与漏检。
+//
+// 统计前先剥掉注释（本仓库注释密度很高，见 commentRe）：注释里若出现配平不上的
+// 花括号，块会提前收尾，后面的条目就逃出两道解析守卫 —— strict 与 loose
+// **同步变小**、`loose == strict` 仍成立，静默只校验前半截。
+// 剥掉注释顺带也排除了「被注释掉的条目仍被算进去」的干扰。
 func permScopeBlock(src string) (string, bool) {
-	loc := permScopeDeclRe.FindStringIndex(src)
+	clean := commentRe.ReplaceAllString(src, "")
+
+	loc := permScopeDeclRe.FindStringIndex(clean)
 	if loc == nil {
 		return "", false
 	}
 	start := loc[1] - 1 // 正则以 `\{` 结尾，loc[1]-1 正指向那个 `{`
 	depth := 0
-	for j := start; j < len(src); j++ {
-		switch src[j] {
+	for j := start; j < len(clean); j++ {
+		switch clean[j] {
 		case '{':
 			depth++
 		case '}':
 			depth--
 			if depth == 0 {
-				return src[start : j+1], true
+				return clean[start : j+1], true
 			}
 		}
 	}
