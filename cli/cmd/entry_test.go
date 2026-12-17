@@ -390,3 +390,42 @@ func TestEntryListPopulateAppend(t *testing.T) {
 		t.Fatalf("--populate 应追加而不是覆盖：%q", got)
 	}
 }
+
+// TestEntryCreateUpdateOutputHasValues admin 的 POST/PUT 响应里 values 恒为空
+// （service 的 `entry.Values = values` 不设 Field 关联 → ToResponse() 收不到值），
+// 所以 `entry create` / `entry update` 的输出必须再用 GET 补一次，否则 --json 里
+// values 是空对象，看着像没写进去。
+func TestEntryCreateUpdateOutputHasValues(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+
+	draft := mustWriteFile(t, t.TempDir(), "draft.yaml", "contful:\n  schema: article\nfields:\n  title: 新建的\n")
+	code, out, errOut := runCLI(t, srv, cfg, "entry", "create", "-f", draft, "--json")
+	if code != 0 {
+		t.Fatalf("entry create 应成功：%d stderr=%s", code, errOut)
+	}
+	var created map[string]any
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatalf("输出不是 JSON：%v\n%s", err, out)
+	}
+	values, ok := created["values"].(map[string]any)
+	if !ok || values["title"] != "新建的" {
+		t.Fatalf("create 输出应带上 values（靠 reGetEntry 补全）：%v", created["values"])
+	}
+
+	id, _ := created["id"].(string)
+	patch := mustWriteFile(t, t.TempDir(), "patch.yaml", "title: 改过的新建\n")
+	code, out, errOut = runCLI(t, srv, cfg, "entry", "update", id, "-f", patch, "--json")
+	if code != 0 {
+		t.Fatalf("entry update 应成功：%d stderr=%s", code, errOut)
+	}
+	var updated map[string]any
+	if err := json.Unmarshal([]byte(out), &updated); err != nil {
+		t.Fatalf("输出不是 JSON：%v\n%s", err, out)
+	}
+	values, ok = updated["values"].(map[string]any)
+	if !ok || values["title"] != "改过的新建" {
+		t.Fatalf("update 输出应带上 values：%v", updated["values"])
+	}
+}

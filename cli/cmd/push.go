@@ -199,13 +199,11 @@ func pushEntryFile(ctx context.Context, client *api.Client, resolver *schemaReso
 		result.Created++
 		action := pushAction{Path: path, EntryID: created.ID, Action: "create", Detail: "新建（draft）"}
 		if !opts.dryRun {
-			// 回写 id（否则下次 push 会重复创建）
-			if payload, err := yamlfs.EncodeEntry(created, schema); err == nil {
-				if err := os.WriteFile(path, payload, 0o644); err != nil {
-					return action, fmt.Errorf("回写 %s 失败：%w", path, err)
-				}
-				action.Detail = fmt.Sprintf("新建（draft），id 已回写：%s", created.ID)
+			// 回写 id（否则下次 push 会重复创建），形态取自 GET（见 writeBackEntry）
+			if _, err := writeBackEntry(ctx, client, path, created.ID, schema); err != nil {
+				return action, err
 			}
+			action.Detail = fmt.Sprintf("新建（draft），id 已回写：%s", created.ID)
 		}
 		return action, nil
 	}
@@ -264,20 +262,47 @@ func pushEntryFile(ctx context.Context, client *api.Client, resolver *schemaReso
 		result.Updated++
 		return pushAction{Path: path, EntryID: remote.ID, Action: "update", Detail: "（dry-run）values 有差异"}, nil
 	}
-	updated, err := client.Entries.Update(ctx, remote.ID, req)
-	if err != nil {
+	if _, err := client.Entries.Update(ctx, remote.ID, req); err != nil {
 		return pushAction{}, err
 	}
 	result.Updated++
 	action := pushAction{Path: path, EntryID: remote.ID, Action: "update", Detail: "已更新"}
-	// 回写新 version / updated_time：否则下次 push 会立刻撞 version 冲突（"先 pull"）
-	if payload, encodeErr := yamlfs.EncodeEntry(updated, schema); encodeErr == nil {
-		if writeErr := os.WriteFile(path, payload, 0o644); writeErr != nil {
-			return action, fmt.Errorf("回写 %s 失败：%w", path, writeErr)
-		}
-		action.Detail = fmt.Sprintf("已更新（version 回写为 %d）", updated.Version)
+	// 回写（新 version / updated_time / values 的权威形态）：否则下次 push 会撞 version
+	// 冲突，或文件里只剩空壳（见 writeBackEntry 的注释：PUT 响应不能当文件来源）
+	version, err := writeBackEntry(ctx, client, path, remote.ID, schema)
+	if err != nil {
+		return action, err
 	}
+	action.Detail = fmt.Sprintf("已更新（version 回写为 %d）", version)
 	return action, nil
+}
+
+// writeBackEntry 用**服务端最新形态**回写本地条目文件（push 成功之后）。
+//
+// 为什么必须重新 GET，而不是直接用 POST/PUT 的响应 —— 这是真实联调踩到的坑：
+//
+//	admin/internal/service/entry.go 的 Create/Update 都是 `entry.Values = values`，
+//	而 parseAndValidateValues 只设 FieldID、**不设 Field 关联**；
+//	model.EntryResponse.ToResponse() 是 `if v.Field != nil` 才收值
+//	→ POST/PUT 响应里的 values 是空 map（json:"values,omitempty" 直接省略）。
+//
+// 拿这个响应去 EncodeEntry，`fields:` 整段（含正文）会被写空 —— 本地文件立刻失真，
+// 而服务端其实是好的。GET 走 GetByIDWithValues（Preload("Field")），才是与 `pull`
+// **同源**的形态；因此回写后的文件与「pull 该条目」逐字节一致。
+func writeBackEntry(ctx context.Context, client *api.Client, path, entryID string, schema *api.Schema) (int, error) {
+	fresh, err := client.Entries.Get(ctx, entryID, nil)
+	if err != nil {
+		return 0, fmt.Errorf("回写 %s 前重新取条目 %s 失败（服务端已写入，本地文件未更新，请重跑 pull）：%w",
+			path, entryID, err)
+	}
+	payload, err := yamlfs.EncodeEntry(fresh, schema)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		return 0, fmt.Errorf("回写 %s 失败：%w", path, err)
+	}
+	return fresh.Version, nil
 }
 
 // createEntryFromDoc 用文件内容新建条目（dry-run 时只返回占位结果，不发请求）。

@@ -434,6 +434,26 @@ func (f *fakeAdmin) handleFieldItem(w http.ResponseWriter, r *http.Request, sche
 	}
 }
 
+// entryWithoutValues 模拟 admin 的 POST/PUT 响应：**values 恒为空**。
+//
+// 根因（admin/internal/service/entry.go）：
+//   - Create/Update 都是 `entry.Values = values`，而 parseAndValidateValues 只设
+//     FieldID、**不设 Field 关联**；
+//   - model.EntryResponse.ToResponse() 是 `if v.Field != nil` 才收值 → resp.Values
+//     落成空 map，被 `json:"values,omitempty"` 省略。
+//
+// 只有 GET（GetByIDWithValues → Preload("Field")）才带 values。
+// 假服务端必须同样「GET 有 / POST·PUT 没有」——否则「CLI 拿 POST/PUT 响应去回写
+// 本地文件 → fields 整段写空」这个真实缺陷在测试里根本看不见。
+func entryWithoutValues(entry *api.Entry) api.Entry {
+	if entry == nil {
+		return api.Entry{}
+	}
+	clone := *entry
+	clone.Values = nil
+	return clone
+}
+
 func (f *fakeAdmin) handleEntryList(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -505,7 +525,7 @@ func (f *fakeAdmin) handleEntryCreate(w http.ResponseWriter, body map[string]any
 		}
 	}
 	f.entries[id] = entry
-	writeData(w, http.StatusCreated, entry)
+	writeData(w, http.StatusCreated, entryWithoutValues(entry))
 }
 
 func (f *fakeAdmin) handleEntryItem(w http.ResponseWriter, r *http.Request, id string, body map[string]any) {
@@ -557,9 +577,10 @@ func (f *fakeAdmin) handleEntryItem(w http.ResponseWriter, r *http.Request, id s
 		if _, ok := body["sort_weight"]; ok {
 			entry.SortWeight = intField(body, "sort_weight")
 		}
-		entry.Version++
+		// admin 只在发布/取消发布（applyPublishState）时 version++，普通内容更新**不递增**
+		// （service/entry.go:460 是唯一的 Version++）。这里照抄，避免 CLI 误以为 push 会涨版本。
 		entry.UpdatedTime = "2026-06-02T00:00:00Z"
-		writeData(w, http.StatusOK, entry)
+		writeData(w, http.StatusOK, entryWithoutValues(entry))
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}

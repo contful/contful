@@ -331,8 +331,20 @@ func TestPullPushRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读回条目文件：%v", err)
 	}
-	if !strings.Contains(string(rewritten), "version: 2") {
-		t.Fatalf("push 后应回写新 version：\n%s", rewritten)
+	// 回写后的文件必须仍是「完整条目形态」：fields 段（含改后的 title）+ 正文区都在
+	if !strings.Contains(string(rewritten), "title: 改后的标题") {
+		t.Fatalf("回写后 fields.title 丢了（push 回写只写 contful/正文 = 真实缺陷）：\n%s", rewritten)
+	}
+	if !strings.Contains(string(rewritten), "fields:") {
+		t.Fatalf("回写后 fields: 段整段丢失：\n%s", rewritten)
+	}
+	// admin 只在发布/取消发布时 version++（service/entry.go:460），普通内容更新不递增
+	// → 回写的 version 应等于服务端当前值（此处仍是 1），不能凭空编一个数字。
+	if !strings.Contains(string(rewritten), "version: 1") {
+		t.Fatalf("回写的 version 应取服务端最新值（普通更新不递增，仍为 1）：\n%s", rewritten)
+	}
+	if !strings.Contains(string(rewritten), "updated_time:") {
+		t.Fatalf("回写应带上服务端的 updated_time：\n%s", rewritten)
 	}
 }
 
@@ -814,5 +826,161 @@ func TestPullPushSurvivesBodyFieldRemoved(t *testing.T) {
 	}
 	if puts := f.requestsOf("PUT", "/admin/api/v1/content/entries/"); len(puts) != 0 {
 		t.Fatalf("无变更不应发 PUT：%d 次", len(puts))
+	}
+}
+
+// TestPushWriteBackKeepsFieldsSection push 成功后回写本地文件，**不能丢 fields 段**
+// （真实联调缺陷：admin 的 POST/PUT 响应 values 恒为空 → 若拿它当文件来源，
+// `fields:` 整段连带正文都会被写空，只有 contful + sort_weight 的壳）。
+//
+// 验收口径（team-lead 联调要求）：
+//   - 回写后的文件与「pull 该条目」得到的文件**逐字节一致**（同一 EncodeEntry 源）；
+//   - fields.title 是新值、body 仍在 Markdown 正文区；
+//   - 再 push 一次 → unchanged: 1（幂等）。
+func TestPushWriteBackKeepsFieldsSection(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+	verifyDir := filepath.Join(t.TempDir(), "verify")
+
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", dir); code != 0 {
+		t.Fatalf("pull 应成功：%d %s", code, errOut)
+	}
+	entryPath := filepath.Join(dir, "entry", "article", "entry-1.md")
+	raw, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("读条目文件：%v", err)
+	}
+	edited := strings.Replace(string(raw), "\n  title: 标题\n", "\n  title: 改后的标题\n", 1)
+	if edited == string(raw) {
+		t.Fatalf("测试用替换没命中：\n%s", raw)
+	}
+	if err := os.WriteFile(entryPath, []byte(edited), 0o644); err != nil {
+		t.Fatalf("写回条目文件：%v", err)
+	}
+
+	code, out, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("push 应成功：%d stderr=%s", code, errOut)
+	}
+	var pushed pushResult
+	if err := json.Unmarshal([]byte(out), &pushed); err != nil {
+		t.Fatalf("push 输出不是 JSON：%v\n%s", err, out)
+	}
+	if pushed.Updated != 1 || pushed.Failed != 0 {
+		t.Fatalf("应更新 1 条、零失败：%+v", pushed)
+	}
+
+	rewritten, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("读回条目文件：%v", err)
+	}
+	// ① fields 段必须还在，且 title 是新值
+	if !strings.Contains(string(rewritten), "\nfields:\n") {
+		t.Fatalf("回写后 fields: 段消失：\n%s", rewritten)
+	}
+	if !strings.Contains(string(rewritten), "title: 改后的标题") {
+		t.Fatalf("回写后 fields.title 不是新值：\n%s", rewritten)
+	}
+	// ② body 仍在 Markdown 正文区（分隔线之后），不是被搬进 fields 或丢掉
+	body := rewritten[strings.LastIndex(string(rewritten), "\n---\n"):]
+	if !strings.Contains(string(body), "正文") {
+		t.Fatalf("回写后正文区丢了：\n%s", rewritten)
+	}
+	if strings.Contains(string(rewritten), "body:") {
+		t.Fatalf("body 应留在正文区而不是 fields：\n%s", rewritten)
+	}
+	// ③ 与「pull 该条目」的文件逐字节一致
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", verifyDir); code != 0 {
+		t.Fatalf("第二次 pull 应成功：%d %s", code, errOut)
+	}
+	fresh, err := os.ReadFile(filepath.Join(verifyDir, "entry", "article", "entry-1.md"))
+	if err != nil {
+		t.Fatalf("读第二次 pull 的文件：%v", err)
+	}
+	if string(fresh) != string(rewritten) {
+		t.Fatalf("push 回写的文件与 pull 得到的文件不一致：\n--- push 回写 ---\n%s\n--- pull ---\n%s",
+			rewritten, fresh)
+	}
+
+	// ④ 幂等：再 push 一次 → unchanged: 1，零 PUT
+	code, out, errOut = runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("第二次 push 应成功：%d stderr=%s", code, errOut)
+	}
+	var pushed2 pushResult
+	if err := json.Unmarshal([]byte(out), &pushed2); err != nil {
+		t.Fatalf("第二次 push 输出不是 JSON：%v\n%s", err, out)
+	}
+	if pushed2.Unchanged != 1 || pushed2.Updated != 0 {
+		t.Fatalf("第二次 push 应 unchanged:1：%+v", pushed2)
+	}
+}
+
+// TestPushWriteBackAfterClearMatchesPull 「清空 + 回写」这条组合路径上的同源校验。
+//
+// TestPushWriteBackKeepsFieldsSection 走的是「改值」；这里补另一条 patch 形态：
+// 文件里写 `cover: null`（清空）→ 服务端清空后响应里**没有**该 key → 回写必须与
+// 「重新 pull」逐字节一致，且不能不幂等地把 cover 又变回 null（否则每次 push 都发 PUT）。
+// 两种形态共用 writeBackEntry，任何一处走回 POST/PUT 响应都会在这里暴露。
+func TestPushWriteBackAfterClearMatchesPull(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+	verifyDir := filepath.Join(t.TempDir(), "verify")
+
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", dir); code != 0 {
+		t.Fatalf("pull 应成功：%d %s", code, errOut)
+	}
+	entryPath := filepath.Join(dir, "entry", "article", "entry-1.md")
+	raw, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("读条目文件：%v", err)
+	}
+	// 一次改动里同时含改值（title）与清空（cover: null）两种 patch 形态
+	edited := strings.Replace(string(raw), "\n  title: 标题\n", "\n  title: 清空探针\n", 1)
+	edited = replaceCoverWithNull(t, edited)
+	if err := os.WriteFile(entryPath, []byte(edited), 0o644); err != nil {
+		t.Fatalf("写回条目文件：%v", err)
+	}
+
+	if code, out, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json"); code != 0 {
+		t.Fatalf("push 应成功：%d stderr=%s\n%s", code, errOut, out)
+	}
+	afterPush, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("读回条目文件：%v", err)
+	}
+	if !strings.Contains(string(afterPush), "fields:") {
+		t.Fatalf("回写后 fields: 段消失：\n%s", afterPush)
+	}
+	if !strings.Contains(string(afterPush), "title: 清空探针") {
+		t.Fatalf("回写后 fields.title 不是新值：\n%s", afterPush)
+	}
+	if strings.Contains(string(afterPush), "cover:") {
+		t.Fatalf("已清空的 cover 不该被回写成 null/空值：\n%s", afterPush)
+	}
+
+	// 与「重新 pull」逐字节一致
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", verifyDir); code != 0 {
+		t.Fatalf("第二次 pull 应成功：%d %s", code, errOut)
+	}
+	repulled, err := os.ReadFile(filepath.Join(verifyDir, "entry", "article", "entry-1.md"))
+	if err != nil {
+		t.Fatalf("读重新 pull 的文件：%v", err)
+	}
+	if string(afterPush) != string(repulled) {
+		t.Fatalf("清空+回写后的文件与 pull 不同源：\n--- push 回写 ---\n%s\n--- 重新 pull ---\n%s", afterPush, repulled)
+	}
+
+	// 再 push 一次必须幂等（清空形态不能陷入「文件 null vs 远端无 key」的循环）
+	before := len(f.requestsOf("PUT", "/admin/api/v1/content/entries/"))
+	if code, _, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json"); code != 0 {
+		t.Fatalf("第二次 push 应成功：%d %s", code, errOut)
+	}
+	if after := len(f.requestsOf("PUT", "/admin/api/v1/content/entries/")); after != before {
+		t.Fatalf("回写后第二次 push 不幂等：%d → %d 次 PUT", before, after)
 	}
 }
