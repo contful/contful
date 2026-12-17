@@ -181,7 +181,9 @@
       "ipAddress": "IP Address",
       "userAgent": "User-Agent",
       "details": "Details",
-      "time": "Time"
+      "time": "Time",
+      "actor": "主体",
+      "actorUser": "ユーザー"
     },
     "category": {
       "auth": "Auth",
@@ -571,7 +573,41 @@
     "exportMsg": "Click confirm to decrypt and display the full Token value.",
     "exportWarningDetail": "This Token will only be displayed once. Please save it securely!",
     "exportSuccess": "Token decrypted and displayed",
-    "lastUsedTime": "Last Used"
+    "lastUsedTime": "Last Used",
+    "scope": {
+      "read": {
+        "label": "コンテンツの読み取り",
+        "desc": "コンテンツ・スキーマ・メディアを読み取る"
+      },
+      "write_draft": {
+        "label": "下書きの書き込み",
+        "desc": "エントリの作成・編集、メディアとフォルダーのアップロード・編集"
+      },
+      "publish": {
+        "label": "公開",
+        "desc": "エントリの公開・非公開、公開済みエントリの編集を許可"
+      },
+      "delete": {
+        "label": "削除",
+        "desc": "エントリ・メディア・フォルダーを削除（参照保護は有効なまま）"
+      },
+      "schema_write": {
+        "label": "スキーマの変更",
+        "desc": "コンテンツスキーマとフィールドの作成・変更・削除"
+      }
+    },
+    "preset": {
+      "label": "クイックプリセット",
+      "readOnly": "読み取り専用",
+      "automation": "自動化",
+      "contentEditor": "コンテンツ編集"
+    },
+    "scopeAdvanced": "詳細な権限",
+    "scopeHighRisk": "高リスク",
+    "scopeHighRiskConfirm": "高リスク権限です。付与するとこのトークンは取り消せない操作を実行できます。続行しますか？",
+    "scopeReadImplied": "書き込み権限には読み取りが含まれます",
+    "scopeInactive": "このトークンは無効です。再生成して再認証してください。",
+    "scopeEmpty": "権限範囲を少なくとも 1 つ選択してください"
   },
   "settings": {
     "title": "Settings",

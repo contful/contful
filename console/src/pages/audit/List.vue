@@ -70,6 +70,12 @@
       <template #created_time="{ row }">
         {{ formatTime(row.created_time) }}
       </template>
+      <template #action="{ row }">
+        <t-space size="small" align="center">
+          <t-tag v-if="isTokenActor(row)" theme="warning" variant="light" size="small">Token</t-tag>
+          <span>{{ row.action }}</span>
+        </t-space>
+      </template>
       <template #operation="{ row }">
         <t-button variant="text" theme="primary" @click="handleViewDetail(row)">{{ t('audit.detailBtn') }}</t-button>
       </template>
@@ -105,6 +111,12 @@
           </t-list-item>
           <t-list-item>
             <t-list-item-meta :title="t('audit.detail.resourceId')" :description="currentLog.resource_id || '-'" />
+          </t-list-item>
+          <!-- v1.9（arch D6）：操作主体取代「用户 ID」成为主体语义。
+               token 场景 `Token: <token_id>`，用户场景 `用户: <user_id>`；
+               历史行（actor_id 为 NULL）回落到 user_id。 -->
+          <t-list-item>
+            <t-list-item-meta :title="t('audit.detail.actor')" :description="actorText(currentLog)" />
           </t-list-item>
           <t-list-item>
             <t-list-item-meta :title="t('audit.detail.userId')" :description="currentLog.user_id || '-'" />
@@ -197,6 +209,27 @@ function levelTagType(level: string) {
     error: 'danger',
   }
   return map[level] || 'primary'
+}
+
+/** 是否 API Token 主体（v1.9）。历史行 actor_type 缺省视为 user。 */
+function isTokenActor(log: AuditLog): boolean {
+  return log.actor_type === 'token'
+}
+
+/**
+ * 操作主体展示文本：`Token: <token_id>` / `用户: <user_id>`。
+ *
+ * 按 actor_type 严格分流（arch §4.2 / D6）：
+ *   - token 行：主体**只能**是 actor_id（tokens.id）。**不允许**回落到 user_id ——
+ *     那个字段在 v1.9 是「责任人」，把它标成 Token id 就是错认主体。
+ *   - user 行 / 历史行（actor_id 为 NULL）：回落到 user_id。
+ */
+function actorText(log: AuditLog): string {
+  if (isTokenActor(log)) {
+    return log.actor_id ? `Token: ${log.actor_id}` : '-'
+  }
+  const actorId = log.actor_id || log.user_id
+  return actorId ? `${t('audit.detail.actorUser')}: ${actorId}` : '-'
 }
 
 function formatTime(time: string) {

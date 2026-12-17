@@ -181,7 +181,9 @@
       "ipAddress": "IP Address",
       "userAgent": "User-Agent",
       "details": "Details",
-      "time": "Time"
+      "time": "Time",
+      "actor": "سوژه",
+      "actorUser": "کاربر"
     },
     "category": {
       "auth": "Auth",
@@ -571,7 +573,41 @@
     "exportMsg": "Click confirm to decrypt and display the full Token value.",
     "exportWarningDetail": "This Token will only be displayed once. Please save it securely!",
     "exportSuccess": "Token decrypted and displayed",
-    "lastUsedTime": "Last Used"
+    "lastUsedTime": "Last Used",
+    "scope": {
+      "read": {
+        "label": "خواندن محتوا",
+        "desc": "خواندن محتوا، مدل‌ها و رسانه‌ها"
+      },
+      "write_draft": {
+        "label": "نوشتن پیش‌نویس",
+        "desc": "ایجاد و ویرایش ورودی‌ها، بارگذاری و ویرایش رسانه‌ها و پوشه‌ها"
+      },
+      "publish": {
+        "label": "انتشار",
+        "desc": "انتشار و لغو انتشار ورودی‌ها و مجاز بودن ویرایش ورودی‌های منتشرشده"
+      },
+      "delete": {
+        "label": "حذف",
+        "desc": "حذف ورودی‌ها، رسانه‌ها و پوشه‌ها (محافظت ارجاع‌ها برقرار است)"
+      },
+      "schema_write": {
+        "label": "ویرایش مدل محتوا",
+        "desc": "ایجاد، ویرایش و حذف مدل‌های محتوا و فیلدها"
+      }
+    },
+    "preset": {
+      "label": "پیش‌تنظیم‌های سریع",
+      "readOnly": "فقط خواندنی",
+      "automation": "خودکارسازی",
+      "contentEditor": "ویرایشگر محتوا"
+    },
+    "scopeAdvanced": "مجوزهای پیشرفته",
+    "scopeHighRisk": "پرخطر",
+    "scopeHighRiskConfirm": "این مجوز پرخطر است: پس از اعطا، این توکن می‌تواند عملیات بازگشت‌ناپذیر انجام دهد. ادامه می‌دهید؟",
+    "scopeReadImplied": "مجوزهای نوشتن از قبل شامل خواندن هستند",
+    "scopeInactive": "این توکن نامعتبر است. آن را بازتولید کرده و دوباره وارد شوید.",
+    "scopeEmpty": "دست‌کم یک محدوده مجوز انتخاب کنید"
   },
   "settings": {
     "title": "Settings",

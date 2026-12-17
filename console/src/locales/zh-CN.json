@@ -181,7 +181,9 @@
       "ipAddress": "IP 地址",
       "userAgent": "User-Agent",
       "details": "详情",
-      "time": "时间"
+      "time": "时间",
+      "actor": "主体",
+      "actorUser": "用户"
     },
     "category": {
       "auth": "认证",
@@ -571,7 +573,41 @@
     "exportMsg": "点击确认后，将解密并显示完整的 Token 值。",
     "exportWarningDetail": "此 Token 仅展示一次，请妥善保管！",
     "exportSuccess": "Token 已解密显示",
-    "lastUsedTime": "最后使用"
+    "lastUsedTime": "最后使用",
+    "scope": {
+      "read": {
+        "label": "读取内容",
+        "desc": "读取内容、模型与媒体资源"
+      },
+      "write_draft": {
+        "label": "写草稿",
+        "desc": "创建/修改条目，上传/修改资源与文件夹"
+      },
+      "publish": {
+        "label": "发布",
+        "desc": "发布/取消发布，并允许跨发布边界修改"
+      },
+      "delete": {
+        "label": "删除",
+        "desc": "删除条目、资源与文件夹（仍受引用保护）"
+      },
+      "schema_write": {
+        "label": "修改内容模型",
+        "desc": "创建/修改/删除内容模型与字段"
+      }
+    },
+    "preset": {
+      "label": "快捷预设",
+      "readOnly": "只读",
+      "automation": "自动化",
+      "contentEditor": "内容编辑"
+    },
+    "scopeAdvanced": "高级权限",
+    "scopeHighRisk": "高危",
+    "scopeHighRiskConfirm": "这是高危权限，勾选后该 Token 可执行不可逆操作，确定继续？",
+    "scopeReadImplied": "写类权限已含读取",
+    "scopeInactive": "已失效，请重新生成后重签",
+    "scopeEmpty": "请至少选择一个权限范围"
   },
   "settings": {
     "title": "设置",
