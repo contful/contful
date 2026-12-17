@@ -87,10 +87,17 @@ type EntryVersion struct {
 	ChangeSummary string    `json:"change_summary" gorm:"type:text"`
 }
 
-// ReferencingEntry 引用条目信息（用于级联删除保护）
+// ReferencingEntry 反向引用信息（级联删除保护的 409 payload + 反向引用只读 API）
+//
+// EntryID 保持 string（既有 JSON 契约已暴露给前端，不改类型）；
+// v1.7.0 追加 schema_id / schema_slug / title / updated_at 4 个字段（只增字段，向后兼容）。
 type ReferencingEntry struct {
 	EntryID    string `json:"entry_id"`
+	SchemaID   string `json:"schema_id"`
 	SchemaName string `json:"schema_name"`
+	SchemaSlug string `json:"schema_slug"`
+	Title      string `json:"title"`      // 无 title/name 字段时兜底 "Untitled"
+	UpdatedAt  string `json:"updated_at"` // RFC3339（to_char，与 EntryOptionItem 同格式）
 }
 
 // TableName 表名

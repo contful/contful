@@ -289,9 +289,46 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 	return entry, transition, nil
 }
 
-// checkEntryReferences 检查条目是否被其他条目的 relation 字段引用
-func (s *EntryService) checkEntryReferences(ctx context.Context, entryID uuid.UUID) ([]model.ReferencingEntry, error) {
-	return s.entryRepo.FindReferencingEntries(ctx, entryID.String())
+// checkEntryReferences 检查条目是否被其他条目的 relation 字段引用（级联删除保护用）
+//
+// siteID 必传：反向引用查询本身带站点过滤（跨站引用者不参与本站的删除保护判定）。
+func (s *EntryService) checkEntryReferences(ctx context.Context, siteID uuid.UUID, entryID uuid.UUID) ([]model.ReferencingEntry, error) {
+	refs, err := s.entryRepo.FindReferencingEntries(ctx, siteID, entryID.String())
+	if err != nil {
+		return nil, err
+	}
+	if refs == nil {
+		return []model.ReferencingEntry{}, nil
+	}
+	return refs, nil
+}
+
+// GetReferencingEntries 查询引用了指定条目的其他条目（反向引用只读 API，P1-3）。
+//
+// 先校验条目归属本站（与 GetByID 的站点校验语义一致，防跨站探测），
+// 再走带站点过滤的反向引用查询。空结果返回**空切片**（不是 nil），
+// 以保证 handler 输出 [] 而不是 null。
+func (s *EntryService) GetReferencingEntries(ctx context.Context, siteID uuid.UUID, id uuid.UUID) ([]model.ReferencingEntry, error) {
+	// 归属校验：复用 repo.GetByID（不取 GetByIDWithType 的 3 次 Preload，展示接口不需要字段值）
+	entry, err := s.entryRepo.GetByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrEntryNotFound
+		}
+		return nil, err
+	}
+	if entry.SiteID != siteID {
+		return nil, ErrEntryNotFound
+	}
+
+	refs, err := s.entryRepo.FindReferencingEntries(ctx, siteID, id.String())
+	if err != nil {
+		return nil, err
+	}
+	if refs == nil {
+		return []model.ReferencingEntry{}, nil
+	}
+	return refs, nil
 }
 
 // Delete 删除条目
@@ -310,7 +347,7 @@ func (s *EntryService) Delete(ctx context.Context, siteID uuid.UUID, id uuid.UUI
 	}
 
 	// 级联删除保护：检查是否被其他条目引用
-	refs, err := s.checkEntryReferences(ctx, id)
+	refs, err := s.checkEntryReferences(ctx, siteID, id)
 	if err != nil {
 		return err
 	}
@@ -511,7 +548,7 @@ func (s *EntryService) BatchDelete(ctx context.Context, siteID uuid.UUID, ids []
 			continue
 		}
 		// 级联删除保护
-		refs, err := s.checkEntryReferences(ctx, id)
+		refs, err := s.checkEntryReferences(ctx, siteID, id)
 		if err != nil {
 			continue // 查询失败则跳过
 		}
@@ -821,144 +858,6 @@ func (s *EntryService) GetOptionsByIDs(ctx context.Context, siteID uuid.UUID, id
 		Page:     1,
 		PageSize: len(items),
 	}, nil
-}
-
-// PopulateRelations 展开 relation 字段引用，获取被引用条目的基本信息
-// 返回 map[entryID]map[fieldName]resolvedEntries
-func (s *EntryService) PopulateRelations(ctx context.Context, entries []*model.Entry, populateFields []string) (map[string]map[string]interface{}, error) {
-	if len(entries) == 0 || len(populateFields) == 0 {
-		return nil, nil
-	}
-
-	// 构建需要 populate 的字段集合
-	populateSet := make(map[string]bool)
-	for _, f := range populateFields {
-		populateSet[f] = true
-	}
-
-	// 收集所有需要查询的 ref: map[entryID]map[refID]bool
-	type refKey struct {
-		Schema string
-		ID     string
-	}
-	entryRefs := make(map[string][]refKey)       // entryID -> refs for that entry
-	fieldRefMap := make(map[string]map[refKey][]string) // entryID -> refKey -> fieldNames
-	allRefs := make(map[refKey]bool)
-
-	for _, entry := range entries {
-		entryIDStr := entry.ID.String()
-		for _, ev := range entry.Values {
-			if ev.Field == nil {
-				continue
-			}
-			fieldName := ev.Field.Name
-			if !populateSet[fieldName] {
-				continue
-			}
-			if ev.Field.FieldType != "relation" {
-				continue
-			}
-
-			// 解析 value 中的 refs
-			refsRaw, ok := ev.Value["refs"]
-			if !ok {
-				continue
-			}
-			refs, ok := refsRaw.([]interface{})
-			if !ok {
-				continue
-			}
-
-			for _, r := range refs {
-				ref, ok := r.(map[string]interface{})
-				if !ok {
-					continue
-				}
-				schema, _ := ref["schema"].(string)
-				id, _ := ref["id"].(string)
-				if schema == "" || id == "" {
-					continue
-				}
-
-				rk := refKey{Schema: schema, ID: id}
-				allRefs[rk] = true
-				entryRefs[entryIDStr] = append(entryRefs[entryIDStr], rk)
-
-				if fieldRefMap[entryIDStr] == nil {
-					fieldRefMap[entryIDStr] = make(map[refKey][]string)
-				}
-				fieldRefMap[entryIDStr][rk] = append(fieldRefMap[entryIDStr][rk], fieldName)
-			}
-		}
-	}
-
-	if len(allRefs) == 0 {
-		return nil, nil
-	}
-
-	// 批量查询被引用的条目
-	refIDs := make([]string, 0, len(allRefs))
-	for rk := range allRefs {
-		refIDs = append(refIDs, rk.ID)
-	}
-
-	refEntries, err := s.entryRepo.GetByIDsWithValues(ctx, refIDs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch referenced entries: %w", err)
-	}
-
-	// 构建 refID -> entry 的映射
-	refEntryMap := make(map[string]*model.Entry)
-	for i := range refEntries {
-		refEntryMap[refEntries[i].ID.String()] = &refEntries[i]
-	}
-
-	// 构建返回结果: map[entryID]map[fieldName][]resolvedEntry
-	result := make(map[string]map[string]interface{})
-	for entryIDStr, refs := range entryRefs {
-		fieldResolved := make(map[string]interface{})
-		seen := make(map[string]map[string]bool) // fieldName -> entryID -> seen
-
-		for _, rk := range refs {
-			refEntry, ok := refEntryMap[rk.ID]
-			if !ok {
-				continue
-			}
-
-			fieldNames := fieldRefMap[entryIDStr][rk]
-			for _, fn := range fieldNames {
-				if seen[fn] == nil {
-					seen[fn] = make(map[string]bool)
-				}
-				if seen[fn][rk.ID] {
-					continue
-				}
-				seen[fn][rk.ID] = true
-
-				existing, _ := fieldResolved[fn].([]interface{})
-				fieldResolved[fn] = append(existing, refEntry.ToResponse())
-			}
-		}
-
-		if len(fieldResolved) > 0 {
-			result[entryIDStr] = fieldResolved
-		}
-	}
-
-	return result, nil
-}
-
-// applyRelationFilter 为查询添加 relation 反向过滤条件
-// 使用 PostgreSQL JSONB @> 操作符进行包含查询
-func applyRelationFilter(query *gorm.DB, fieldName string, refID string) *gorm.DB {
-	jsonbValue := fmt.Sprintf(`{"refs":[{"id":"%s"}]}`, refID)
-	return query.Where(`EXISTS (
-		SELECT 1 FROM contful_entry_values ev
-		JOIN contful_fields f ON f.id = ev.field_id
-		WHERE ev.entry_id = contful_entries.id
-		AND f.name = ? AND f.field_type = ?
-		AND ev.value @> ?::jsonb
-	)`, fieldName, "relation", jsonbValue)
 }
 
 // 错误定义

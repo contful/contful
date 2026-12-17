@@ -74,28 +74,10 @@ func (r *EntryRepository) GetByIDWithType(ctx context.Context, id uuid.UUID) (*m
 	return &entry, nil
 }
 
-// GetByIDsWithValues 根据 ID 列表批量获取条目及其字段值
-func (r *EntryRepository) GetByIDsWithValues(ctx context.Context, ids []string) ([]model.Entry, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	var entries []model.Entry
-	err := r.db.WithContext(ctx).
-		Preload("ContentSchema", func(db *gorm.DB) *gorm.DB {
-			return db.Preload("Fields", func(db *gorm.DB) *gorm.DB {
-				return db.Order("sort_order ASC")
-			})
-		}).
-		Preload("Values", func(db *gorm.DB) *gorm.DB {
-			return db.Preload("Field")
-		}).
-		Where("id IN ?", ids).
-		Find(&entries).Error
-	if err != nil {
-		return nil, err
-	}
-	return entries, nil
-}
+// ⚠️ 约定（v1.7.0）：repo 层**不得**新增不带 site_id 的按 ID 批量查询。
+// v1.6.11 那个「按 ID 批量查条目 + 值」的旧方法只有 `id IN ?`，是跨站引用泄漏
+// （populate 会把别的站点的条目标题返回出来）的载体，v1.7.0 已删除；
+// 按 ID 批量回查一律走 GetEntryOptionsByIDs（强制 e.site_id = ? AND e.deleted_time IS NULL）。
 
 // ListBySite 列出站点的条目
 func (r *EntryRepository) ListBySite(ctx context.Context, siteID uuid.UUID, filter *model.EntryListFilter, page, pageSize int) ([]model.Entry, int64, error) {
@@ -126,8 +108,18 @@ func (r *EntryRepository) ListBySite(ctx context.Context, siteID uuid.UUID, filt
 	}
 
 	offset := (page - 1) * pageSize
-	err := query.
-		Preload("ContentSchema").
+
+	// WithValues 仅当请求带 ?populate= 时置 true：
+	// 展开 relation 必须先有 Values(+Field)，但无条件 Preload 会让"不传 populate"的
+	// SQL 数从 3 变 5、破坏 v1.6.11 的兼容基线，因此这里按开关生效。
+	q := query.Preload("ContentSchema")
+	if filter != nil && filter.WithValues {
+		q = q.Preload("Values", func(db *gorm.DB) *gorm.DB {
+			return db.Preload("Field")
+		})
+	}
+
+	err := q.
 		Order("updated_time DESC").
 		Offset(offset).
 		Limit(pageSize).
@@ -158,9 +150,11 @@ func (r *EntryRepository) ListByContentSchema(ctx context.Context, siteID uuid.U
 		// Keyword 搜索：关联 entry_values 表的 text_value 字段
 		if filter.Keyword != nil && *filter.Keyword != "" {
 			keyword := "%" + *filter.Keyword + "%"
+			// 表名必须写全 contful_entries：GORM 对本查询只生成 FROM contful_entries（无别名），
+			// 写 entries.id 会让 PG 报 missing FROM-clause entry（N8②）
 			query = query.Where(`EXISTS (
 				SELECT 1 FROM contful_entry_values ev
-				WHERE ev.entry_id = entries.id
+				WHERE ev.entry_id = contful_entries.id
 				AND (ev.text_value ILIKE ? OR CAST(ev.value AS TEXT) ILIKE ?)
 			)`, keyword, keyword)
 		}
@@ -543,22 +537,45 @@ func (r *EntryRepository) ListScheduled(ctx context.Context, siteID uuid.UUID, f
 	return entries, total, nil
 }
 
-// FindReferencingEntries 查找引用了指定条目的所有条目
-// 返回引用了 entryID 的条目列表（ID + schema name）
-func (r *EntryRepository) FindReferencingEntries(ctx context.Context, entryID string) ([]model.ReferencingEntry, error) {
+// maxReferencingEntries 反向引用列表的返回上限（展示用，不需要全量）
+const maxReferencingEntries = 200
+
+// FindReferencingEntries 查找引用了指定条目的其他条目（站内）。
+//
+// 站点隔离（v1.7.0 修复）：原 SQL 只有 e.deleted_time IS NULL，会把"哪个站点的条目
+// 引用了你"连同 schema 名一起泄漏出去，必须带 e.site_id = ?。
+//
+// 展示字段：schema_id / schema_name / schema_slug / title（title 优先、name 兜底，无值
+// 时回落 "Untitled"，与 EntryOptionItem 契约一致）/ updated_at（RFC3339，to_char 同款）。
+//
+// GROUP BY 取代 DISTINCT：同一 entry 的多个 relation 字段指向同一目标时，LATERAL 的
+// title 列需要参与分组。LIMIT 200 防止超大引用集拖垮展示接口。
+// ev.value @> ?::jsonb 走 jsonb_path_ops GIN 索引（db/upgrade_v1.7.0_gin_index.sql）。
+func (r *EntryRepository) FindReferencingEntries(ctx context.Context, siteID uuid.UUID, entryID string) ([]model.ReferencingEntry, error) {
 	var results []model.ReferencingEntry
+	if entryID == "" {
+		return results, nil
+	}
+
 	jsonbValue := fmt.Sprintf(`{"refs":[{"id":"%s"}]}`, entryID)
-	err := r.db.WithContext(ctx).Raw(`
-		SELECT DISTINCT e.id AS entry_id, cs.name AS schema_name
-		FROM contful_entry_values ev
-		JOIN contful_fields f ON f.id = ev.field_id
-		JOIN contful_entries e ON e.id = ev.entry_id
-		JOIN contful_schemas cs ON cs.id = e.schema_id
-		WHERE f.field_type = 'relation'
-		  AND ev.value @> ?::jsonb
+
+	// 复用 options 查询的 LATERAL title 片段（同一别名 e / 同一判定），保证两处展示一致
+	sqlText := `
+		SELECT e.id::text AS entry_id, e.schema_id::text AS schema_id,
+			cs.name AS schema_name, cs.slug AS schema_slug,
+			COALESCE(title_ev.text_value, 'Untitled') AS title,
+			to_char(e.updated_time, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at` +
+		entryOptionFromSQL + `
+		JOIN contful_entry_values ev ON ev.entry_id = e.id
+		JOIN contful_fields f ON f.id = ev.field_id AND f.field_type = 'relation'
+		WHERE ev.value @> ?::jsonb
+		  AND e.site_id = ?
 		  AND e.deleted_time IS NULL
-	`, jsonbValue).Scan(&results).Error
-	if err != nil {
+		GROUP BY e.id, e.schema_id, cs.name, cs.slug, title_ev.text_value, e.updated_time
+		ORDER BY e.updated_time DESC
+		LIMIT ?`
+
+	if err := r.db.WithContext(ctx).Raw(sqlText, jsonbValue, siteID, maxReferencingEntries).Scan(&results).Error; err != nil {
 		return nil, err
 	}
 	return results, nil

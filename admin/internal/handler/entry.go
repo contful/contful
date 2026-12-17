@@ -153,7 +153,9 @@ func (h *EntryHandler) Get(c *gin.Context) {
 		for i := range populateFields {
 			populateFields[i] = strings.TrimSpace(populateFields[i])
 		}
-		resolved, err := h.entryService.PopulateRelations(c.Request.Context(), []*model.Entry{entry}, populateFields)
+		// T02 最小接线：PopulateRelations 新增 siteID 参数（站点隔离）。
+		// handler 解析 populate 的三处（parsePopulate / 错误文案 / ErrPopulateTooManyRefs 的 400 映射）由 T03 接手。
+		resolved, err := h.entryService.PopulateRelations(c.Request.Context(), siteID, []*model.Entry{entry}, populateFields)
 		if err != nil {
 			h.handleError(c, err)
 			return

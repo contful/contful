@@ -597,6 +597,9 @@ CREATE INDEX idx_entry_values_entry ON contful_entry_values(entry_id);
 CREATE INDEX idx_entry_values_field ON contful_entry_values(field_id);
 -- GIN 全文搜索索引
 CREATE INDEX idx_entry_values_text_gin ON contful_entry_values USING gin(to_tsvector('simple', text_value)) WHERE text_value IS NOT NULL;
+-- GIN JSONB 包含查询索引：支撑 relation 的 ev.value @> '{"refs":[{"id":"…"}]}' 反向引用查询
+-- （jsonb_path_ops 比默认 jsonb_ops 更小更快，但只支持 @> / @? / @@，本仓只用 @>）
+CREATE INDEX idx_entry_values_value_gin ON contful_entry_values USING gin(value jsonb_path_ops);
 
 CREATE TRIGGER update_entry_values_updated_time
     BEFORE UPDATE ON contful_entry_values
