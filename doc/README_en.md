@@ -171,6 +171,13 @@ When a new site is created, the following default configuration is automatically
 > openssl rand -hex 32
 > ```
 
+## CLI and MCP
+
+Since v1.9.0 the repository ships the `contful` CLI and an MCP server (`contful mcp serve`).
+
+- [CLI & MCP guide](cli-mcp.en.md) (build, `contful init/status`, `.mcp.json` example, the 15 tools and their scope requirements)
+- Integration suite: `./shell/itest_v1.9.sh`
+
 ## Documentation
 
 - [Getting Started](https://contful.com/guide/quickstart)

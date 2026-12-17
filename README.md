@@ -301,6 +301,7 @@ curl http://localhost:9080/health
 | `./shell/build-image.sh` | 构建 Docker 镜像（用于部署） |
 | `./shell/build.sh` | 本地编译（生成 build/ 目录产物） |
 | `./shell/dev.sh` | 本地开发启动（编译 + 运行） |
+| `./shell/itest_v1.9.sh` | v1.9.0 集成验收与回归套件（AC / R 自动化，可选 `--phase`） |
 
 ### 构建参数
 
@@ -342,6 +343,54 @@ docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-
 > ```bash
 > openssl rand -hex 32
 > ```
+
+## CLI 与 MCP（v1.9.0）
+
+v1.9.0 起随仓库分发命令行工具 `contful` 与 MCP Server（`contful mcp serve`），给 Claude Code / Cursor 这类宿主用。
+
+```bash
+./shell/build.sh                     # 产物：build/contful
+
+# ① 在 Console → API Token 页面创建 Token 并勾选 scope（如 read + write_draft）
+# ② 配置 CLI
+export CONTFUL_BASE_URL=https://cms.example.com
+export CONTFUL_TOKEN=ctf_xxxxxxxxxxxxxxxx
+contful status                       # 打印 scopes / 绑定站点 / 模型数
+
+# ③ 常用命令
+contful schema export -o ./schema
+contful entry create --schema article -f ./draft.yaml     # 新建恒为草稿
+contful entry publish <id>                                # 需要 publish scope
+contful pull article -o ./content && contful push ./content/entry/article/<id>.md
+```
+
+MCP 宿主配置（`.mcp.json` / `claude_desktop_config.json` / Cursor）：
+
+```json
+{
+  "mcpServers": {
+    "contful": {
+      "command": "contful",
+      "args": ["mcp", "serve"],
+      "env": {
+        "CONTFUL_BASE_URL": "https://cms.example.com",
+        "CONTFUL_TOKEN": "ctf_xxxxxxxxxxxxxxxx",
+        "CONTFUL_MCP_ENABLE_PUBLISH": "0"
+      }
+    }
+  }
+}
+```
+
+- **权限由 Token 的 scope 决定，并且启动时就裁剪工具集**：`read` → 7 个读工具；再加 `write_draft` → 12 个；
+  只有 Token 带 `publish` **且** `CONTFUL_MCP_ENABLE_PUBLISH=1`（双闸）才会多出 `publish_entry` / `unpublish_entry` / `batch_publish`。
+- **站点固定为 Token 绑定站点**（`X-Site-ID` 由服务端附加，不是工具参数）。
+- 完整说明（15 个工具清单、`update_entry` 的合并语义、错误文案、scope 速查、已知限制）见
+  **[doc/cli-mcp.zh-CN.md](doc/cli-mcp.zh-CN.md)**（English: [doc/cli-mcp.en.md](doc/cli-mcp.en.md)）。
+- 集成验收脚本：`./shell/itest_v1.9.sh`（覆盖 AC1–AC26 与 R1–R6 中可脚本化的部分）。
+
+> ⚠️ **升级到 v1.9.0 必须做两件事**：① 先执行 `db/upgrade_v1.9.0_token_scopes.sql`，② 再上新的 admin / openapi 二进制。
+> 存量 Token 迁移后是 `["read"]`（行为更严不更松），需要写权限请到 Console 编辑 scope。
 
 ## 文档
 

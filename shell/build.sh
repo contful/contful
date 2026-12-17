@@ -8,9 +8,10 @@
 # =============================================================================
 #
 # 用法:
-#   ./shell/build.sh              # 构建所有（前端 + Console + Open API）
+#   ./shell/build.sh              # 构建所有（前端 + Console + Open API + CLI）
 #   ./shell/build.sh console      # 构建 Console 镜像（Admin API + 前端）
 #   ./shell/build.sh openapi      # 构建 Open API 镜像
+#   ./shell/build.sh cli          # 构建 CLI（contful / MCP Server，v1.9.0）
 #
 # 构建参数:
 #   DB_TYPE=postgresql  # PostgreSQL（默认）
@@ -21,6 +22,7 @@
 # 构建产物:
 #   build/admin    - Admin API 二进制
 #   build/openapi  - Open API 二进制
+#   build/contful  - CLI + MCP Server 二进制（v1.9.0；`./shell/itest_v1.9.sh` 默认用它）
 #   console/dist/         - 前端静态文件
 #
 # =============================================================================
@@ -40,6 +42,7 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 ADMIN_DIR="$PROJECT_DIR/admin"
 OPENAPI_DIR="$PROJECT_DIR/openapi"
 CONSOLE_DIR="$PROJECT_DIR/console"
+CLI_DIR="$PROJECT_DIR/cli"
 BUILD_DIR="$PROJECT_DIR/build"
 
 # 数据库类型（默认 PostgreSQL）
@@ -134,6 +137,26 @@ build_openapi() {
     fi
 }
 
+# 构建 CLI（contful，含 MCP Server；v1.9.0）
+#
+# CLI 是独立 Go module（cli/go.mod，与 pkg/api 用 replace 走仓库内相对路径），
+# 所以不带 DB_TYPE build tag、也不依赖 admin/openapi 的构建产物 —— 必须在 cli/ 目录里构建。
+build_cli() {
+    log_info "构建 CLI（contful + MCP Server）..."
+
+    mkdir -p "$BUILD_DIR"
+
+    # 子 shell 里 cd：不改变本脚本其余构建步骤的工作目录
+    (cd "$CLI_DIR" && go build -ldflags="-s -w" -o "$BUILD_DIR/contful" .)
+
+    if [ -f "$BUILD_DIR/contful" ]; then
+        log_success "CLI 构建完成: $BUILD_DIR/contful"
+    else
+        log_error "CLI 构建失败"
+        exit 1
+    fi
+}
+
 # 构建所有
 build_all() {
     log_info "开始构建 Contful..."
@@ -146,12 +169,16 @@ build_all() {
     build_openapi
     echo ""
 
+    build_cli
+    echo ""
+
     log_success "所有构建完成！"
     echo ""
     echo "产物位置:"
     echo "  - Console 前端: $CONSOLE_DIR/dist"
     echo "  - Admin API:     $BUILD_DIR/admin"
     echo "  - Open API:      $BUILD_DIR/openapi"
+    echo "  - CLI / MCP:     $BUILD_DIR/contful"
 }
 
 # =============================================================================
@@ -166,6 +193,7 @@ show_help() {
     echo "命令:"
     echo "  console   构建 Console（Admin API + 前端）"
     echo "  openapi   构建 Open API"
+    echo "  cli       构建 CLI（contful / MCP Server，v1.9.0）"
     echo "  all       构建所有（默认）"
     echo ""
     echo "环境变量:"
@@ -192,6 +220,10 @@ main() {
         openapi)
             check_command go
             build_openapi
+            ;;
+        cli)
+            check_command go
+            build_cli
             ;;
         all|"")
             check_command go
