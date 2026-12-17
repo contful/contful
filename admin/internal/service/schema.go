@@ -199,8 +199,12 @@ func (s *SchemaService) Update(ctx context.Context, siteID uuid.UUID, id uuid.UU
 	if req.VersioningEnabled != nil {
 		ct.VersioningEnabled = *req.VersioningEnabled
 	}
-	if req.DraftAutosaveInterval != nil {
-		ct.DraftAutosaveInterval = req.DraftAutosaveInterval
+	// Optional[int] 三态（v1.9.3）：
+	//   IsSet()==false         → 不改
+	//   IsSet() && IsNull()    → Ptr()==nil → 落 NULL（列 `draft_autosave_interval INT` 可空）
+	//   IsSet() && 有值        → 落该值（**0 是合法值**，不代表清空）
+	if req.DraftAutosaveInterval.IsSet() {
+		ct.DraftAutosaveInterval = req.DraftAutosaveInterval.Ptr()
 	}
 	if req.IsActive != nil {
 		ct.IsActive = *req.IsActive
@@ -295,17 +299,18 @@ func (s *SchemaService) CreateField(ctx context.Context, siteID uuid.UUID, conte
 	}
 
 	field := &model.Field{
-		ID:            uuid.New(),
-		ContentSchemaID: contentTypeID,
-		Name:          name,
-		Label:         strings.TrimSpace(req.Label),
-		Description:   req.Description,
-		FieldType:     req.FieldType,
-		Config:        req.Config,
-		Validation:    req.Validation,
-		Display:       req.Display,
-		DefaultValue:  req.DefaultValue,
-		SortOrder:     sortOrder,
+		ID:                 uuid.New(),
+		ContentSchemaID:    contentTypeID,
+		Name:               name,
+		Label:              strings.TrimSpace(req.Label),
+		Description:        req.Description,
+		FieldType:          req.FieldType,
+		Config:             req.Config,
+		Validation:         req.Validation,
+		Display:            req.Display,
+		DefaultValue:       req.DefaultValue,
+		SortOrder:          sortOrder,
+		ConditionalDisplay: req.ConditionalDisplay,
 	}
 
 	if err := s.fieldRepo.Create(ctx, field); err != nil {
@@ -394,20 +399,25 @@ func (s *SchemaService) UpdateField(ctx context.Context, siteID uuid.UUID, field
 		}
 		field.FieldType = *req.FieldType
 	}
-	if req.Config != nil {
-		field.Config = *req.Config
+	// 以下 5 个是 Optional[JSONB]（v1.9.3 / 方案 B），三态语义见 clearableJSONB / nullableJSONB：
+	//   IsSet()==false → 不改；IsSet() && IsNull() → 清空；有值 → 覆盖
+	if req.Config.IsSet() {
+		field.Config = clearableJSONB(req.Config)
 	}
-	if req.Validation != nil {
-		field.Validation = *req.Validation
+	if req.Validation.IsSet() {
+		field.Validation = clearableJSONB(req.Validation)
 	}
-	if req.Display != nil {
-		field.Display = *req.Display
+	if req.Display.IsSet() {
+		field.Display = clearableJSONB(req.Display)
 	}
-	if req.DefaultValue != nil {
-		field.DefaultValue = req.DefaultValue
+	if req.DefaultValue.IsSet() {
+		field.DefaultValue = nullableJSONB(req.DefaultValue)
 	}
 	if req.SortOrder != nil {
 		field.SortOrder = *req.SortOrder
+	}
+	if req.ConditionalDisplay.IsSet() {
+		field.ConditionalDisplay = nullableJSONB(req.ConditionalDisplay)
 	}
 
 	if err := s.fieldRepo.Update(ctx, field); err != nil {
@@ -449,6 +459,32 @@ func (s *SchemaService) ReorderFields(ctx context.Context, siteID uuid.UUID, con
 	}
 
 	return s.fieldRepo.ReorderFields(ctx, orders)
+}
+
+// clearableJSONB 把 `Optional[JSONB]` 的「清空」翻译成 config / validation / display
+// 三列可接受的落库形态。
+//
+// 这三列是 `JSONB NOT NULL DEFAULT '{}'`（db/init_pg.sql:475-477）—— 落 NULL 会撞
+// NOT NULL 约束直接 500。所以「清空」= 落**空对象 `{}`**；显式传 `{}` 得到同一个结果。
+//
+// 只有 `IsSet()` 成立（即调用方真的给了值或 `null`）时才该调用本函数。
+func clearableJSONB(o model.Optional[model.JSONB]) model.JSONB {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	// 显式 null（清空）→ 空对象
+	return model.JSONB{}
+}
+
+// nullableJSONB 把 `Optional[JSONB]` 的「清空」翻译成可空列的落库形态。
+//
+// `default_value` / `conditional_display` 两列可空（db/init_pg.sql:478、481）——
+// 「清空」= 落 **NULL**（`nil`）。
+func nullableJSONB(o model.Optional[model.JSONB]) *model.JSONB {
+	if v, ok := o.Get(); ok {
+		return &v
+	}
+	return nil
 }
 
 // isValidFieldName 验证字段名格式

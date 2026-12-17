@@ -362,12 +362,22 @@ func (f *fakeAdmin) handleFieldCreate(w http.ResponseWriter, schemaID string, bo
 		Description: stringField(body, "description"),
 		FieldType:   stringField(body, "field_type"),
 		SortOrder:   intField(body, "sort_order"),
-		Config:      mapField(body, "config"),
-		Validation:  mapField(body, "validation"),
-		Display:     mapField(body, "display"),
+	}
+	// 与 PUT 同一套 JSONB 语义（null → `{}`、对象 → 原样、非对象 → 400）：
+	// 创建时 admin 的 FieldCreate.Config 也是 JSONB，非对象同样是解码 400。
+	bad := ""
+	if !applyJSONBColumn(body, "config", &field.Config, &bad) ||
+		!applyJSONBColumn(body, "validation", &field.Validation, &bad) ||
+		!applyJSONBColumn(body, "display", &field.Display, &bad) {
+		f.fieldSeq-- // 请求被拒，序号回退（与真服务端「没创建成功」一致）
+		writeErr(w, http.StatusBadRequest, bad+" must be a JSON object or null")
+		return
 	}
 	if v, ok := body["default_value"]; ok {
 		field.DefaultValue = v
+	}
+	if v, ok := body["conditional_display"]; ok {
+		field.ConditionalDisplay = v
 	}
 	schema.Fields = append(schema.Fields, field)
 	writeData(w, http.StatusCreated, field)
@@ -411,19 +421,24 @@ func (f *fakeAdmin) handleFieldItem(w http.ResponseWriter, r *http.Request, sche
 		if _, ok := body["sort_order"]; ok {
 			field.SortOrder = intField(body, "sort_order")
 		}
-		// 与 admin/service/schema.go:397-408 一致：JSONB 字段是 *JSONB，
-		// null 解成 nil → `if req.Config != nil` 不成立 → **null 清不掉**。
-		if m := mapField(body, "config"); m != nil {
-			field.Config = m
+		// 与 admin/service/schema.go 的 UpdateField 一致（v1.9.3 / 方案 B）：
+		// config / validation / display 是 `Optional[JSONB]` —— `null` = 清空 = 落
+		// **空对象 `{}`**（三列 JSONB NOT NULL，落不了 NULL），键缺省 = 不改。
+		// 非对象值（字符串 / 数组 …）真服务端会在解码时 400，这里也一样 ——
+		// 假服务端不许比真服务端「更能干」（否则会把 CLI 侧的坏请求掩盖成静默降级）。
+		bad := ""
+		if !applyJSONBColumn(body, "config", &field.Config, &bad) ||
+			!applyJSONBColumn(body, "validation", &field.Validation, &bad) ||
+			!applyJSONBColumn(body, "display", &field.Display, &bad) {
+			writeErr(w, http.StatusBadRequest, bad+" must be a JSON object or null")
+			return
 		}
-		if m := mapField(body, "validation"); m != nil {
-			field.Validation = m
+		// default_value / conditional_display 是可空列：`null` = 清空 = 落 NULL。
+		if v, ok := body["default_value"]; ok {
+			field.DefaultValue = v // nil 即清空
 		}
-		if m := mapField(body, "display"); m != nil {
-			field.Display = m
-		}
-		if v, ok := body["default_value"]; ok && v != nil {
-			field.DefaultValue = v
+		if v, ok := body["conditional_display"]; ok {
+			field.ConditionalDisplay = v // nil 即清空
 		}
 		writeData(w, http.StatusOK, field)
 	case http.MethodDelete:
@@ -971,16 +986,46 @@ func applySchemaPatch(schema *api.Schema, body map[string]any) {
 	if _, ok := body["sort_order"]; ok {
 		schema.SortOrder = intField(body, "sort_order")
 	}
-	// admin 的 ContentSchemaUpdate.DraftAutosaveInterval 是 *int，service 里
-	// `if req.DraftAutosaveInterval != nil` 才写（admin/internal/service/schema.go:202）：
-	// 请求体里的 null 与"缺省"在服务端无法区分 → **null 清不掉**。这里必须逐字对齐，
+	// admin 的 ContentSchemaUpdate.DraftAutosaveInterval 是 `Optional[int]`（v1.9.3）：
+	// 键缺省 = 不改、`null` = 清空（落 NULL）、有值 = 改值。必须逐字对齐真服务端，
 	// 否则假服务端会比真服务端"更能干"，掩盖 CLI 侧的非收敛（重复 PUT）。
 	if v, ok := body["draft_autosave_interval"]; ok {
-		if n, ok := v.(float64); ok {
+		if v == nil {
+			schema.DraftAutosaveInterval = nil // 清空
+		} else if n, ok := v.(float64); ok {
 			interval := int(n)
 			schema.DraftAutosaveInterval = &interval
 		}
 	}
+}
+
+// applyJSONBColumn 把 PUT 请求体里一个 JSONB 列的值翻成落库形态（对齐 admin 的
+// `Optional[JSONB]`）：
+//
+//	键缺省   → 不改（返回 true，目标不动）
+//	null     → 清空 → **空对象**（config / validation / display 是 JSONB NOT NULL）
+//	对象     → 覆盖
+//	其它形态 → 失败，**报 400**（真服务端在 Optional 的 UnmarshalJSON 就失败了：
+//	           `invalid value: expected an object, got a string`）—— 不能静默降级成 `{}`，
+//	           否则假服务端比真服务端「更能干」，会把 CLI 侧的坏请求掩盖过去。
+//
+// 失败时把列名写进 bad 并返回 false（调用方据此回 400 并 return）。
+func applyJSONBColumn(body map[string]any, key string, target *map[string]any, bad *string) bool {
+	v, ok := body[key]
+	if !ok {
+		return true
+	}
+	if v == nil {
+		*target = map[string]any{} // 清空 → 空对象（NOT NULL 列落不了 NULL）
+		return true
+	}
+	m, isObject := v.(map[string]any)
+	if !isObject {
+		*bad = key
+		return false
+	}
+	*target = m
+	return true
 }
 
 // newTestServer 起 httptest server。

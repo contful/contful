@@ -5,6 +5,129 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.9.3] - 2026-12-18
+
+> 本版本是 **v1.9.2 Known Issues 里那条「`draft_autosave_interval` 清空不可表达」的收口**
+> （上一版标注「遗留，用户待定」；用户选定**方案 B**）。**无新功能、零 DDL、零表结构 / 枚举变更**。
+>
+> 核心：admin 的更新类 DTO 引入 `Optional[T]` 三态，让「清空」在**类型层面**可表达；
+> CLI 侧 v1.9.1 为绕过这条限制打的补丁（`Kept` / 清空 config 发 `{}`）全部撤销。
+
+### ⚠️ 行为变化（升级前必读）
+
+1. **`null` = 清空**（`PUT /content/schemas/:id` 与 `PUT /content/schemas/:id/fields/:fieldId`）。
+   下列字段的请求体现在是**三态**，语义统一：
+   `缺省（键不出现）` = 不改｜`null` = **清空**｜有值 = 改值。
+
+   | 接口 | 字段 | 清空后落库 |
+   | --- | --- | --- |
+   | `PUT /content/schemas/:id` | `draft_autosave_interval` | `NULL` |
+   | `PUT /content/schemas/:id/fields/:fieldId` | `default_value` / `conditional_display` | `NULL` |
+   | 同上 | `config` / `validation` / `display` | `{}`（这三列是 `JSONB NOT NULL`，落不了 NULL） |
+
+   → 以前这些字段发 `null` 是**空转**（`*T` 的 null 与缺省解出来都是 `nil`，service 的
+   `if req.X != nil` 直接跳过），现在会真的清掉。任何「照抄响应体整包回发」的自研脚本
+   要留意：响应里为 `null` 的字段回发即被当作「清空」（结果一致，只是从空转变为真写）。
+2. **`draft_autosave_interval: 0` 是合法值，不是清空**：`0` → 落 `0`；清空只有 `null` 一条路。
+   `sort_order: 0` 同理（它本来就不是可选字段）。
+3. **`conditional_display` 以前完全写不进去**（v1.9.1 及以前的无声明缺口）：
+   `POST .../fields` 与 `PUT .../fields/:fieldId` 的 service 都没读这个字段 —— 请求带上了也
+   静默丢弃（CLI 因此在「模型带条件显示」时反复 PUT 不收敛）。**本版接通**：create 与 update 都生效，
+   清空发 `null`。
+4. **CLI `schema import` 不再出现「服务端不支持清空」的 `keep` 动作**：清空现在**发得出去**
+   （统一发 `null`），所以差异会真的写下去并在下一次 import 收敛。
+   → 上一版会被跳过、留下「元数据无差异（draft_autosave_interval 服务端不支持清空）」提示的模型，
+   **升级后第一次 import 会真的把那一项清掉**（文件里没写该字段 = 你要清空它）。
+   不想清空就先在 YAML 里把它写回原值。
+5. **CLI 文件形态里 `{}` 的语义分两类**（v1.9.3 QA L2）：
+   - `config` / `validation` / `display`：**`{}` 等价于「没写」**（都发 `null` 清空）。
+     原因是文件形态（`map` + `omitempty`）放不住空对象 —— 服务端存 `{}` 时导出**不会**
+     写出 `config: {}`，既然文件里两者同一个字节，就只能当同一件事，否则导出→导入永不收敛。
+   - `default_value` / `conditional_display`：**`{}` 是一个合法值**（「默认值 / 条件是个空
+     对象」），不会被当成清空；只有「没写」或显式 `null` 才清空。
+     这两个字段是 `any`，`default_value: {}` 能原样往返（yaml.v3 不省略 `any` 里的空 map），
+     所以「默认值为空对象」**可表达**；万一以前被当清空吞掉，现在起要写成 `{}` 才保留。
+
+### Added
+
+- `admin/internal/model/optional.go`：`Optional[T]`（方案 B 三态可选字段）
+  —— `set` + `value *T` 两个**未导出**字段（`Optional[int]` 的 `0` 与 `null` 必须能分开，
+  只有 `*T` 做得到），对外只有 `IsSet()` / `IsNull()` / `HasValue()` / `Get()` / `Ptr()`；
+  构造器 `Some(v)` / `Null[T]()`；`UnmarshalJSON` 保留三态（缺省键 encoding/json **不调用**
+  本方法 → `IsSet()==false`），`MarshalJSON` 把「缺省」与 `null` 都编码成 `null`。
+- `admin/internal/service`：`clearableJSONB`（清空 → `{}`，保住 `JSONB NOT NULL`）与
+  `nullableJSONB`（清空 → `nil` → NULL）；两者都是纯函数，落库形态由它们**唯一**决定。
+
+### Changed
+
+- `admin/internal/model/schema_dto.go`：`ContentSchemaUpdate.DraftAutosaveInterval`
+  `*int` → `Optional[int]`；`FieldUpdate` 的 `Config` / `Validation` / `Display` /
+  `DefaultValue` / `ConditionalDisplay` `*JSONB` → `Optional[JSONB]`。
+  **其余 `*T` 一律不动**，逐字段的判定理由写在该文件两个结构体的注释里
+  （能清空的用 `null`、字符串的「清空」用 `""` 就够、NOT NULL 的 bool/int 没有 null 语义）。
+  `ContentSchemaCreate` / `FieldCreate` **不动**（创建时没有「不改」这一态）。
+- `admin/internal/service/schema.go`：`Update` / `UpdateField` 改判 `IsSet()`；
+  新增 `conditional_display` 的 create / update 接线（见行为变化 3）。
+- `cli/internal/yamlfs/schema.go`：**撤销 v1.9.1 的 workaround** —— 删掉
+  `Diff.Kept`、`jsonbClearable`、「清空只记 kept 不进 patch」的全部分支；所有清空统一进
+  `Patch` 并发 `null`。新增 `jsonbColumnPatchValue` / `equalJSONBColumn`（仅 config /
+  validation / display 三列：`{}` ≡ 没写）与 `nullablePatchValue`（default_value /
+  conditional_display：只有没写 / `null` 才是清空，`{}` 是合法值）—— 两类语义的分界与
+  理由见行为变化 5。
+- `cli/cmd/schema.go`：删除 `keep` 动作的产出与「服务端不支持清空」的提示文案。
+- `console/src/api/schema.ts`：`ContentSchemaUpdate.draft_autosave_interval` 与
+  `FieldUpdate` 的 5 个 JSONB 字段类型补 `| null`（只影响类型标注，Console 表单未改）。
+- `cli/cmd/fake_admin_test.go`：假服务端的 PUT 语义对齐新 admin（`null` 清空 / `{}` / NULL），
+  并补上 `conditional_display` 的 create / update 支持；JSONB 列收到**非对象**值改为 400
+  （真服务端在 `Optional.UnmarshalJSON` 就失败），不再静默降级成 `{}`。
+
+### Tests
+
+- `admin/internal/model/optional_test.go`：三态编解码（`{}` / `null` / 值 / **`0` 不是清空**）、
+  `Optional[JSONB]` 的「空对象 ≠ null」、构造器与 `Marshal`、`Ptr()` 不别名、
+  类型不匹配的错误文案**不含内部类型名**（用户可读）。
+- `admin/internal/handler/schema_optional_binding_test.go`：gin `ShouldBindJSON`（含 validator）
+  能绑 `Optional[T]`（它内部是未导出字段）且三态原样保留。
+- `admin/internal/service/schema_optional_test.go`：清空落库形态（`driver.Value()` 级别：
+  `{}` vs SQL NULL）。
+- `admin/internal/service/schema_optional_wiring_test.go`：`if req.X.IsSet()` 的**接线守卫**
+  （源码断言：入口必须是 `IsSet()` 而非 `HasValue()`/`Get()`、5 个字段各自走对翻译函数、
+  `CreateField` 的 `ConditionalDisplay` 不许再丢）。
+- `admin/internal/repository/save_null_columns_test.go`：`Save()` 的 **SET 与落库形态**
+  （手搓 `gorm.Statement` + `callbacks.ConvertToAssignments`，不连 DB）：nil → SQL NULL、
+  `{}` → `{}` 文本、`draft_autosave_interval=0` 照样进 SET（不能被当成零值跳过）。
+- `cli/internal/yamlfs/schema_test.go`：清空进 patch 且发 `null`、`0` 作为值发出、
+  JSONB 三列「空对象 ≡ 缺省」、`default_value: {}` 是**合法值**（可往返、不被当清空）。
+- `cli/cmd/sync_test.go`：`TestSchemaImportClearDiffConverges` 按新语义改写（第一次 import
+  真的清掉 `draft_autosave_interval` / `config`，第二次零 PUT）。
+
+### Known Issues（本版新增/遗留）
+
+- **`Optional[T].MarshalJSON` 把「缺省」也编码成 `null`**（v1.9.3 QA L4，设计取舍）：
+  这两个 DTO 只做**入参**，编码侧区分「缺省 / null」没有意义，所以编码统一成 `null`
+  （见 `model/optional.go` 注释）。**若将来要把 `Optional` 用于回写 / 序列化给别人用**，
+  必须先把「缺省」这一态编码成「省略该键」（`omitempty` 做不到 —— Go 的 `omitempty`
+  不认自定义类型的零值语义）或换成显式方案，否则「不改」会在往返后变成「清空」。
+  当前只有 5 + 1 个入参字段用它，且没有回写路径，本版不动。
+- **`default_value` 只能是 JSON 对象**（既有，本版不动）：`FieldCreate` / `FieldUpdate` 的
+  `DefaultValue` 是 `*JSONB` / `Optional[JSONB]`，而 `default_value` 列是任意 `jsonb`
+  （`api.Field.DefaultValue` 是 `interface{}`）。给 text 字段设字符串默认值
+  （`"default_value": "无标题"`）会解码失败 400（现在报的是用户可读的
+  `invalid value: expected an object, got a string`，不再是内部类型名）。要修得把实体
+  字段类型一起改成通用 JSON，属单独一票。**本版只保证「清空」这一条路通了**。
+- 其余 v1.9.2 Known Issues（entry / asset 签名算法未跟 `crypto_mode`、
+  `DefaultSigner.Algorithm()` 标签、`PUT /assets/:id` 未校验 `folder_id` 站点归属）不变。
+
+### Migration
+
+1. **无新 DDL**（v1.9.0 的 `db/upgrade_v1.9.0_token_scopes.sql` 前提仍不变）。
+2. **直接替换二进制**（admin / cli / console），无中间步骤。
+3. **CLI 用户自查**：升级后第一次 `schema import` 会把 YAML 里**没写**的
+   `draft_autosave_interval` / `config` / `validation` / `display` / `default_value` /
+   `conditional_display` 真的清掉（见行为变化 1、4）。想保留旧值就先在 YAML 里补上。
+4. **自研脚本自查**：是否依赖「发 `null` 什么都不改」（见行为变化 1）；
+   是否有「照抄响应整包回发」的调用（`null` 现在会真写）。
+
 ## [1.9.2] - 2026-12-17
 
 > 本版本是 **v1.9.1 的四项遗留缺陷收口**（A1–A4）：审计行签名 / 文件夹递归删除 / 资源读写站点归属 / Console 409 明细。

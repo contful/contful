@@ -556,21 +556,10 @@ func importSchema(ctx context.Context, a *appCtx, client *api.Client, doc *yamlf
 			}
 		}
 	} else {
-		detail := "元数据无差异"
-		if len(metaDiff.Kept) > 0 {
-			detail = "元数据无差异（" + strings.Join(metaDiff.Kept, ",") + " 服务端不支持清空）"
-		}
 		result.Actions = append(result.Actions, importAction{
-			Schema: doc.Slug, Target: "schema", Action: "noop", Detail: detail,
+			Schema: doc.Slug, Target: "schema", Action: "noop", Detail: "元数据无差异",
 		})
 		result.Unchanged++
-	}
-	// 服务端表达不了清空的项：只提示，绝不进 patch（否则 import 永不收敛）
-	for _, name := range metaDiff.Kept {
-		result.Actions = append(result.Actions, importAction{
-			Schema: doc.Slug, Target: name, Action: "keep",
-			Detail: "服务端 DTO 无法表达清空（仅能就地改值）",
-		})
 	}
 
 	// 4. 字段级
@@ -597,13 +586,6 @@ func importSchema(ctx context.Context, a *appCtx, client *api.Client, doc *yamlf
 		fieldDiff, err := yamlfs.FieldDiff(existing, field)
 		if err != nil {
 			return err
-		}
-		// 服务端表达不了清空的项：只提示，绝不进 patch
-		for _, name := range fieldDiff.Kept {
-			result.Actions = append(result.Actions, importAction{
-				Schema: doc.Slug, Target: "field:" + field.Name + "." + name, Action: "keep",
-				Detail: "服务端 DTO 无法表达清空（仅能就地改值）",
-			})
 		}
 		if !fieldDiff.Changed() {
 			result.Actions = append(result.Actions, importAction{
