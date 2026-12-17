@@ -162,7 +162,8 @@ export interface ContentSchemaUpdate {
   description?: string
   kind?: 'collection' | 'single'
   versioning_enabled?: boolean
-  draft_autosave_interval?: number
+  /** v1.9.3：`null` = 清空（落 NULL）；缺省 = 不改；`0` 是合法值，不是清空 */
+  draft_autosave_interval?: number | null
   is_active?: boolean
   sort_order?: number
 }
@@ -180,17 +181,24 @@ export interface FieldCreate {
   conditional_display?: Record<string, any>
 }
 
+/**
+ * 字段更新请求（v1.9.3 起 5 个 JSONB 字段支持 `null` = 清空）。
+ *
+ * 三态：`undefined`（键不出现）= 不改；`null` = 清空；有值 = 覆盖。
+ * `config` / `validation` / `display` 清空后服务端落 `{}`（列 NOT NULL），
+ * `default_value` / `conditional_display` 清空后落 NULL。
+ */
 export interface FieldUpdate {
   name?: string
   label?: string
   description?: string
   field_type?: FieldType
-  config?: Record<string, any>
-  validation?: Record<string, any>
-  display?: Record<string, any>
+  config?: Record<string, any> | null
+  validation?: Record<string, any> | null
+  display?: Record<string, any> | null
   default_value?: any
   sort_order?: number
-  conditional_display?: Record<string, any>
+  conditional_display?: Record<string, any> | null
 }
 
 export interface ListResponse<T> {

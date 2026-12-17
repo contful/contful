@@ -231,19 +231,21 @@ func SchemaCreatePayload(f *SchemaFile) map[string]any {
 
 // Diff 一处差异的计算结果（schema 元数据级 / 字段级共用）。
 //
-// 两个返回通道的区别来自服务端 DTO 的表达能力（admin/internal/model/schema_dto.go）：
+// **清空语义（v1.9.3 / 方案 B）**：admin 的 `ContentSchemaUpdate` / `FieldUpdate` 里
+// 可空字段改成了 `Optional[T]` 三态，JSON `null` 现在真的能清空 —— 所以**所有**清空
+// 都进 Patch，统一用 `null` 表达：
 //
-//	可以清空      → 进 Patch（字符串字段发 ""、*JSONB 发 {}）
-//	**无法清空**  → 进 Kept（*int / *JSONB 的 JSON null 与"缺省"在服务端不可区分，
-//	                service 里 `if req.X != nil` 直接跳过 → 发 null 是空转）
+//	标量字段（name / label / description …）→ 清空是 `""`（本来就是「改成空串」）
+//	可空字段（draft_autosave_interval / default_value / conditional_display）→ `null`
+//	  → admin 落 NULL
+//	JSONB 三列（config / validation / display）→ `null`
+//	  → admin 落 `{}`（这三列是 NOT NULL，落不了 NULL）
 //
-// Kept 的项**绝不能**进 Patch：否则每次 import 都算出同一个永不消失的差异 →
-// 重复 import 每次都白发 PUT（PRD §8.5 的「仅当字段差异存在时」被破坏）。
+// v1.9.1 的那套 workaround（`Kept` 只提示不发请求 / 清空 config 发 `{}`）已撤销：
+// 它只是「服务端表达不了清空」的补丁，现在类型系统已经能表达。
 type Diff struct {
 	// Patch 需要发给服务端的 PUT 请求体（只含真正有变化的键）；空 = 无需 PUT。
 	Patch map[string]any
-	// Kept 文件要求清空、但服务端表达不了的项名（只提示，不发请求）。
-	Kept []string
 }
 
 // Changed 是否需要发 PUT（幂等的关键）。
@@ -282,8 +284,8 @@ func SchemaMetaDiff(remote *api.Schema, file *SchemaFile) (Diff, error) {
 	}
 	if !intPtrEqual(file.DraftAutosaveInterval, remote.DraftAutosaveInterval) {
 		if file.DraftAutosaveInterval == nil {
-			// ContentSchemaUpdate.DraftAutosaveInterval 是 *int：null 清不掉（见 Diff 注释）
-			diff.Kept = append(diff.Kept, "draft_autosave_interval")
+			// 文件里没有这一项 = 清空 → 发 null（admin 侧 Optional[int] 落 NULL）。
+			diff.Patch["draft_autosave_interval"] = nil
 		} else {
 			diff.Patch["draft_autosave_interval"] = *file.DraftAutosaveInterval
 		}
@@ -351,30 +353,25 @@ func FieldDiff(remote *api.Field, file *FieldFile) (Diff, error) {
 	if file.SortOrder != remote.SortOrder {
 		diff.Patch["sort_order"] = file.SortOrder
 	}
-	// config / validation / display 是 *JSONB：发 **{}** 才能清空（发 null 服务端当"不改"）
-	if !equalJSON(cloneMap(file.Config), cloneMap(remote.Config)) {
-		diff.Patch["config"] = jsonbClearable(file.Config)
+	// config / validation / display 清空一律发 null（admin 侧 Optional[JSONB] 落 `{}`，
+	// 三列是 NOT NULL 落不了 NULL —— 那是服务端的落库细节，CLI 不必关心）。
+	if !equalJSONBColumn(file.Config, remote.Config) {
+		diff.Patch["config"] = jsonbColumnPatchValue(file.Config)
 	}
-	if !equalJSON(cloneMap(file.Validation), cloneMap(remote.Validation)) {
-		diff.Patch["validation"] = jsonbClearable(file.Validation)
+	if !equalJSONBColumn(file.Validation, remote.Validation) {
+		diff.Patch["validation"] = jsonbColumnPatchValue(file.Validation)
 	}
-	if !equalJSON(cloneMap(file.Display), cloneMap(remote.Display)) {
-		diff.Patch["display"] = jsonbClearable(file.Display)
+	if !equalJSONBColumn(file.Display, remote.Display) {
+		diff.Patch["display"] = jsonbColumnPatchValue(file.Display)
 	}
-	// default_value / conditional_display 的"清空"服务端表达不了（null = 不改）→ 只提示
-	if !equalJSON(file.DefaultValue, remote.DefaultValue) {
-		if file.DefaultValue == nil {
-			diff.Kept = append(diff.Kept, "default_value")
-		} else {
-			diff.Patch["default_value"] = file.DefaultValue
-		}
+	// default_value / conditional_display 同样：文件里没有 = 清空 = null（admin 落 NULL）。
+	// 但这两列的 `{}` 是**合法值**（「默认值/条件是一个空对象」），不能被当成清空
+	// —— 与上面三列的区别见 jsonbColumnPatchValue 的注释。
+	if !equalJSON(nullablePatchValue(file.DefaultValue), nullablePatchValue(remote.DefaultValue)) {
+		diff.Patch["default_value"] = nullablePatchValue(file.DefaultValue)
 	}
-	if !equalJSON(file.ConditionalDisplay, remote.ConditionalDisplay) {
-		if file.ConditionalDisplay == nil {
-			diff.Kept = append(diff.Kept, "conditional_display")
-		} else {
-			diff.Patch["conditional_display"] = file.ConditionalDisplay
-		}
+	if !equalJSON(nullablePatchValue(file.ConditionalDisplay), nullablePatchValue(remote.ConditionalDisplay)) {
+		diff.Patch["conditional_display"] = nullablePatchValue(file.ConditionalDisplay)
 	}
 	if len(diff.Patch) == 0 {
 		diff.Patch = nil
@@ -382,14 +379,45 @@ func FieldDiff(remote *api.Field, file *FieldFile) (Diff, error) {
 	return diff, nil
 }
 
-// jsonbClearable JSONB 类字段的补丁值：有内容 → 原样；空（文件里没有 / 显式空对象）
-// → **空对象 {}**。不能发 null —— FieldUpdate.Config 是 *JSONB，JSON null 解成 nil，
-// 服务端 `if req.Config != nil` 不成立，清不掉（那会让 import 永不收敛）。
-func jsonbClearable(m map[string]any) map[string]any {
+// equalJSONBColumn 比较 config / validation / display 三列的「有效内容」：
+// `{}` 与「没有」视为同一个东西（见 jsonbColumnPatchValue）。
+// 两边同口径归一化，import 才不会为「空对象 vs 空」这种无意义差异反复发 PUT。
+func equalJSONBColumn(a, b map[string]any) bool {
+	return equalJSON(jsonbColumnPatchValue(a), jsonbColumnPatchValue(b))
+}
+
+// jsonbColumnPatchValue config / validation / display 的补丁值：有内容 → 原样；
+// 空（文件里没有 / 显式 `{}`）→ **nil**（JSON `null` = 清空）。
+//
+// 为什么这三列要把 `{}` 也算清空：它们的文件形态是 `map[string]any` + `omitempty`，
+// yaml.v3 把空 map 整个吃掉（与「没有」输出同一个字节，都是不写这个键）—— 服务端
+// 存着 `{}` 时导出**不会**写出 `config: {}`。既然「`{}` 与没有」在文件里无法区分，
+// 若把 `{}` 当「有值」，导出→导入每轮都会算出一次永不消失的差异（import 不收敛）。
+//
+// 因此 `{}` 与「没有」等价是**文件格式的既成事实**，不是取舍。
+func jsonbColumnPatchValue(m map[string]any) any {
 	if len(m) == 0 {
-		return map[string]any{}
+		return nil
 	}
 	return m
+}
+
+// nullablePatchValue default_value / conditional_display 的补丁值：**只有**「没有 /
+// 显式 null / nil map」才是清空（→ nil，发 `null`）；`{}` 是**合法值**（「默认值是个
+// 空对象」），原样发出去。
+//
+// 与上面三列的差别来自文件形态：这两个字段在 FieldFile 里是 `any`，yaml.v3 对 `any`
+// 里的空 map **不**省略（`default_value: {}` 原样往返，实测）→ `{}` 能被表达，
+// 就不该被当成清空吃掉（否则「默认值为空对象」又要变成不可表达 —— 正是本期在治的病）。
+func nullablePatchValue(v any) any {
+	if v == nil {
+		return nil
+	}
+	// 类型化的 nil map（`map[string]any(nil)`）也算「没有」。
+	if m, ok := v.(map[string]any); ok && m == nil {
+		return nil
+	}
+	return v
 }
 
 // intPtrEqual 两个 *int 指针的值相等（都 nil 也算相等）。
