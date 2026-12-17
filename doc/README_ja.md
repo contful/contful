@@ -1,8 +1,21 @@
 # Contful
 
-> 🏠 [ルートに戻る](../README.md) &nbsp;|&nbsp; 🇨🇳 [简体中文](README_zh-CN.md) &nbsp;|&nbsp; 🇭🇰 [繁體中文](README_zh-TW.md) &nbsp;|&nbsp; 🇺🇸 [English](README_en.md) &nbsp;|&nbsp; 🇰🇷 [한국어](README_ko.md) &nbsp;|&nbsp; 🇯🇵 [日本語](README_ja.md)
+> 🏠 [ルートに戻る](../README.md) &nbsp;|&nbsp; 🇨🇳 [简体中文](README_zh-CN.md) &nbsp;|&nbsp; 🇭🇰 [繁體中文](README_zh-TW.md) &nbsp;|&nbsp; 🇺🇸 [English](README_en.md) &nbsp;|&nbsp; 🇰🇷 [한국어](README_ko.md) &nbsp;|&nbsp; 🇯🇵 [日本語](README_ja.md) &nbsp;|&nbsp; 🇪🇸 [Español](README_es.md) &nbsp;|&nbsp; 🇧🇷 [Português](README_pt.md) &nbsp;|&nbsp; 🇷🇺 [Русский](README_ru.md) &nbsp;|&nbsp; 🇮🇷 [فارسی](README_fa.md)
 
 オープンソースのHeadless CMS、マルチサイト管理に対応しています。
+
+## 機能
+
+- **コンテンツモデリング**：コンテンツモデル（コレクション / シングル）+ 13 種類のフィールドタイプ（テキスト、リッチテキスト、数値、真偽値、日付、日時、メール、URL、JSON、列挙、**リレーション**、メディア、パスワード）。フィールドはデフォルト値、検証、条件表示、ドラッグ＆ドロップ並び替えに対応
+- **リレーション**：`relation` フィールドはモデルを跨いで単一/複数選択可能。REST と GraphQL の両方で参照先エントリの概要を 1 回の読み込みで展開（`?populate=`、1 ホップ、最大 5 フィールド）し、逆参照の検索とカスケード削除保護を提供
+- **公開フロー**：下書き / 公開済み / アーカイブの 3 状態ステートマシン。「公開」境界を跨ぐ書き込みは `entry:publish` 権限で制御。予約公開/予約非公開、一括公開/一括非公開/一括削除に対応
+- **メディアライブラリ**：フォルダツリー、画像サイズ検出、5 種類のストレージドライバ（ローカル / S3 / 阿里雲 OSS / テンセント COS / 華為雲 OBS）
+- **権限**：RBAC ロール + 10 グループ 27 項目の細粒度権限、権限メタデータは管理画面から保守可能、フロントエンドのルートレベルガード
+- **セキュリティ**：JWT デュアルトークン、ログインパスワードの非対称暗号化 + 一度きりのリプレイ防止、MFA（TOTP + リカバリーコード）、`crypto_mode` で国際アルゴリズム（RSA/SHA-256/AES-256-GCM）と中国国産暗号（SM2/SM3/SM4-GCM）を切替、ログインレート制限、データ整合性署名
+- **オープン機能**：Open API は REST コンテンツ読み取り（**現在は読み取り専用**）と **GraphQL**（コンテンツモデルから動的にスキーマを生成）を提供。API トークン（サイト単位で発行、有効期限、失効・再発行が可能）。Webhook 通知（`content.*` 5 種イベント、HMAC 署名、失敗時リトライ）
+- **マルチサイト**：1 インスタンスで複数サイトを管理。コンテンツ / メディア / トークン / 監査はサイト単位で分離（`X-Site-ID`）、サイト別のロケールとタイムゾーン
+- **多言語**：管理画面は 9 言語（中/英/日/韓/西/葡/露/ペルシャ/仏）、エントリは locale マーカーを保持
+- **運用**：システム設定センター（キーと値 + 型 + 公開/システムフラグ）、サイト / モデル単位のキャッシュ無効化、ダッシュボード統計、Admin の `/health` + `/ready`
 
 ## 技術スタック
 
@@ -52,8 +65,8 @@ contful/
 
 ```bash
 # 1. イメージをビルド（contful/ ディレクトリで実行）
-docker build -f docker/Dockerfile.console -t contful/console:pg-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-amd64-latest .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
 
 # 2. 設定ファイルを編集
 #    - conf/console.yaml   # Console サービス設定
@@ -120,13 +133,13 @@ psql -h <host> -U <user> -d contful -f db/init_pg.sql
 
 ```bash
 # PostgreSQL バージョン（デフォルト）
-docker build -f docker/Dockerfile.console -t contful/console:pg-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-amd64-latest .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
 
 
 # ARM64 プラットフォーム
-docker build -f docker/Dockerfile.console -t contful/console:pg-arm64 --platform linux/arm64 .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-arm64 --platform linux/arm64 .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
 ```
 
 > **注意**: ビルドコマンドは `contful/` ディレクトリで実行します。`--platform` でクロスコンパイルする場合、`TARGETOS` と `TARGETARCH` は自動的に設定されます。
@@ -137,7 +150,7 @@ docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-arm64 --platform
 |---------|--------|------|
 | Console | 3000 | Vue 管理ダッシュボード（開発モード）/ 80（Docker） |
 | Admin API | 9080 | 管理ダッシュボード API |
-| Open API | 8080 | コンテンツ API、水平スケール対応 |
+| Open API | 8080 | コンテンツ API（REST + GraphQL、**現在は読み取り専用**）、水平スケール対応 |
 
 ## サイトデフォルト設定
 

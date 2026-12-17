@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -76,7 +77,8 @@ func main() {
 	entryRepo := repository.NewEntryRepository(db)
 	csRepo := repository.NewContentSchemaRepository(db)
 	fieldRepo := repository.NewFieldRepository(db)
-	entrySvc := service.NewEntryService(entryRepo, csRepo, cacheSvc)
+	assetRepo := repository.NewAssetRepository(db) // v1.8.0：media 字段的只读资源路径
+	entrySvc := service.NewEntryService(entryRepo, csRepo, cacheSvc, assetRepo)
 
 	// 站点配置服务（从 sites.settings JSONB 读取）
 
@@ -125,10 +127,21 @@ func main() {
 		sortOrder := c.Query("sort_order")
 		page, pageSize := service.ParsePage(c.Query("page"), c.Query("page_size"))
 
-		resp, err := entrySvc.ListBySlug(c.Request.Context(), tc.SiteID, slug, locale, sortField, sortOrder, page, pageSize)
+		// v1.7.0：relation 字段读侧展开（不传 populate 时响应与缓存 key 与 v1.6.11 完全一致）
+		populate, perr := service.ParsePopulate(c.Query("populate"))
+		if perr != nil {
+			c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, perr.Error()))
+			return
+		}
+
+		resp, err := entrySvc.ListBySlug(c.Request.Context(), tc.SiteID, slug, locale, sortField, sortOrder, page, pageSize, populate)
 		if err != nil {
 			if err == service.ErrContentSchemaNotFound {
 				c.JSON(http.StatusNotFound, model.NewErrorResponse(model.CodeNotFound, "content type not found"))
+				return
+			}
+			if errors.Is(err, service.ErrPopulateTooManyRefs) {
+				c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, err.Error()))
 				return
 			}
 			c.JSON(http.StatusInternalServerError, model.NewErrorResponse(model.CodeInternalError, "internal error"))
@@ -153,10 +166,21 @@ func main() {
 			return
 		}
 
-		item, err := entrySvc.GetByID(c.Request.Context(), tc.SiteID, slug, entryID)
+		// 详情路由同一套 populate 校验（规则与列表完全一致，见 §10.2）
+		populate, perr := service.ParsePopulate(c.Query("populate"))
+		if perr != nil {
+			c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, perr.Error()))
+			return
+		}
+
+		item, err := entrySvc.GetByID(c.Request.Context(), tc.SiteID, slug, entryID, populate)
 		if err != nil {
 			if err == service.ErrContentSchemaNotFound || err == service.ErrEntryNotFound {
 				c.JSON(http.StatusNotFound, model.NewErrorResponse(model.CodeNotFound, "not found"))
+				return
+			}
+			if errors.Is(err, service.ErrPopulateTooManyRefs) {
+				c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, err.Error()))
 				return
 			}
 			c.JSON(http.StatusInternalServerError, model.NewErrorResponse(model.CodeInternalError, "internal error"))
@@ -230,7 +254,7 @@ func main() {
 	})
 
 	// GraphQL API（需 Token 认证）
-	gqlResolver := graphql.NewResolver(entryRepo, csRepo, fieldRepo)
+	gqlResolver := graphql.NewResolver(entryRepo, csRepo, fieldRepo, assetRepo)
 	gqlBuilder := graphql.NewSchemaBuilder(csRepo, fieldRepo, gqlResolver)
 	api.POST("/graphql", graphql.GraphQLHandler(gqlBuilder))
 	api.GET("/graphql", graphql.GraphQLHandler(gqlBuilder))

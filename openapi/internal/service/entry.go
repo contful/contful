@@ -24,17 +24,20 @@ var ErrEntryNotFound = errors.New("entry not found")
 
 // EntryService Open API 内容读取服务
 type EntryService struct {
-	entryRepo  *repository.EntryRepository
-	csRepo     *repository.ContentSchemaRepository
-	cacheSvc   *CacheService
+	entryRepo *repository.EntryRepository
+	csRepo    *repository.ContentSchemaRepository
+	cacheSvc  *CacheService
+	// assetRepo 媒体资源读取路径（v1.8.0 media 字段 populate / GraphQL Asset 的唯一来源）。
+	assetRepo *repository.AssetRepository
 }
 
 // NewEntryService 创建 EntryService
-func NewEntryService(entryRepo *repository.EntryRepository, csRepo *repository.ContentSchemaRepository, cacheSvc *CacheService) *EntryService {
+func NewEntryService(entryRepo *repository.EntryRepository, csRepo *repository.ContentSchemaRepository, cacheSvc *CacheService, assetRepo *repository.AssetRepository) *EntryService {
 	return &EntryService{
 		entryRepo: entryRepo,
 		csRepo:    csRepo,
 		cacheSvc:  cacheSvc,
+		assetRepo: assetRepo,
 	}
 }
 
@@ -48,6 +51,17 @@ type EntryItem struct {
 	Fields         map[string]interface{} `json:"fields"`
 }
 
+// ResolvedRef relation 字段展开后的引用摘要（OpenAPI 专用，Q4 决策的 (a) 分支）。
+//
+// 与 admin 的 EntryOptionItem 有意不同：OpenAPI 侧给 `schema_slug` / `slug`
+// （外部消费者要拼 URL、做路由），title 兜底为空串（生产环境不该渲染出 "Untitled"）。
+type ResolvedRef struct {
+	ID         uuid.UUID `json:"id"`
+	SchemaSlug string    `json:"schema_slug"`
+	Title      string    `json:"title"`
+	Slug       string    `json:"slug"`
+}
+
 // EntryListResponse 条目列表响应
 type EntryListResponse struct {
 	Items    []EntryItem `json:"items"`
@@ -56,10 +70,14 @@ type EntryListResponse struct {
 	PageSize int         `json:"page_size"`
 }
 
-// ListBySlug 通过内容类型 slug 列出已发布条目
-func (s *EntryService) ListBySlug(ctx context.Context, siteID uuid.UUID, slug string, locale string, sortField, sortOrder string, page, pageSize int) (*EntryListResponse, error) {
-	// 1. 尝试从缓存获取
-	cacheKey := s.cacheSvc.GetEntryListKey(siteID, slug, locale, sortField, sortOrder, page, pageSize)
+// ListBySlug 通过内容类型 slug 列出已发布条目。
+//
+// populate 为 ?populate= 解析后的 relation 字段名（已 canonical：去重 + 排序）；
+// 传 nil/空切片表示"未请求 populate"，此时响应与缓存 key 与 v1.6.11 **逐字节一致**（AC1）。
+func (s *EntryService) ListBySlug(ctx context.Context, siteID uuid.UUID, slug string, locale string, sortField, sortOrder string, page, pageSize int, populate []string) (*EntryListResponse, error) {
+	// 1. 尝试从缓存获取（populate 作为 key 的末尾段，空 populate 不加段）
+	populateHash := PopulateHash(populate)
+	cacheKey := s.cacheSvc.GetEntryListKey(siteID, slug, locale, sortField, sortOrder, page, pageSize, populateHash)
 	if cachedData, err := s.cacheSvc.Get(ctx, cacheKey); err == nil && cachedData != nil {
 		var resp EntryListResponse
 		if err := json.Unmarshal(cachedData, &resp); err == nil {
@@ -91,6 +109,15 @@ func (s *EntryService) ListBySlug(ctx context.Context, siteID uuid.UUID, slug st
 		items[i] = flattenEntry(e)
 	}
 
+	// 4.5 populate：整页一次批量解析 + 就地改写 fields.<name>（不传 populate 时完全跳过）
+	if len(populate) > 0 {
+		summaries, assets, err := s.resolveForEntries(ctx, siteID, entries, populate)
+		if err != nil {
+			return nil, err
+		}
+		applyPopulate(items, entries, populate, summaries, assets)
+	}
+
 	resp := &EntryListResponse{
 		Items:    items,
 		Total:    total,
@@ -99,6 +126,7 @@ func (s *EntryService) ListBySlug(ctx context.Context, siteID uuid.UUID, slug st
 	}
 
 	// 5. 写入缓存（跳过空结果，避免缓存穿透导致新发布内容不可见）
+	//    缓存在 populate 之后写：populate 的响应有独立的 key 段，缓存里存的就是摘要形态
 	if total > 0 {
 		if err := s.cacheSvc.Set(ctx, cacheKey, resp); err != nil {
 			log.Warn().Err(err).Msg("[Cache] Set failed")
@@ -108,10 +136,13 @@ func (s *EntryService) ListBySlug(ctx context.Context, siteID uuid.UUID, slug st
 	return resp, nil
 }
 
-// GetByID 获取单个已发布条目
-func (s *EntryService) GetByID(ctx context.Context, siteID uuid.UUID, slug string, entryID uuid.UUID) (*EntryItem, error) {
-	// 1. 尝试从缓存获取
-	cacheKey := s.cacheSvc.GetEntryDetailKey(siteID, slug, entryID)
+// GetByID 获取单个已发布条目。
+//
+// populate 语义同 ListBySlug；缓存命中直接返回（不重新解析引用）。
+func (s *EntryService) GetByID(ctx context.Context, siteID uuid.UUID, slug string, entryID uuid.UUID, populate []string) (*EntryItem, error) {
+	// 1. 尝试从缓存获取（populate 作为 key 的末尾段，空 populate 不加段）
+	populateHash := PopulateHash(populate)
+	cacheKey := s.cacheSvc.GetEntryDetailKey(siteID, slug, entryID, populateHash)
 	if cachedData, err := s.cacheSvc.Get(ctx, cacheKey); err == nil && cachedData != nil {
 		var item EntryItem
 		if err := json.Unmarshal(cachedData, &item); err == nil {
@@ -131,9 +162,20 @@ func (s *EntryService) GetByID(ctx context.Context, siteID uuid.UUID, slug strin
 		return nil, ErrEntryNotFound
 	}
 
-	item := flattenEntry(*entry)
+	// 3. 扁平化 + populate（单条也用同一套批量解析，入口唯一）
+	entries := []repository.Entry{*entry}
+	items := []EntryItem{flattenEntry(*entry)}
+	if len(populate) > 0 {
+		summaries, assets, err := s.resolveForEntries(ctx, siteID, entries, populate)
+		if err != nil {
+			return nil, err
+		}
+		applyPopulate(items, entries, populate, summaries, assets)
+	}
 
-	// 3. 写入缓存
+	item := items[0]
+
+	// 4. 写入缓存
 	if err := s.cacheSvc.Set(ctx, cacheKey, item); err != nil {
 		log.Warn().Err(err).Msg("[Cache] Set failed")
 	}

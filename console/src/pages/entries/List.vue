@@ -11,11 +11,13 @@ import { useSiteStore } from '@/stores/site'
 import { showError, showSuccess } from '@/utils/request'
 import {
   getContentSchemas,
+  POPULATE_FIELD_TYPES,
   type ContentSchema,
 } from '@/api/schema'
 import {
   getEntries,
   getEntry,
+  getEntryReferences,
   createEntry,
   updateEntry,
   deleteEntry,
@@ -26,14 +28,22 @@ import {
   batchUnpublishEntries,
   invalidateCache,
   invalidateSchemaCache,
+  resolvedAssets,
+  resolvedRelations,
   type Entry,
+  type EntryListFilter,
+  type ReferencingEntry,
 } from '@/api/entry'
+import { prewarmAssets } from '@/composables/useAssetLabels'
+import { prewarmRelationLabels } from '@/composables/useRelationLabels'
 import PageHeader from '@/components/PageHeader.vue'
 import TableToolbar from '@/components/common/TableToolbar.vue'
 import RichTextEditor from '@/components/RichTextEditor.vue'
 import JsonEditor from '@/components/JsonEditor.vue'
 import RelationInput from '@/components/RelationInput.vue'
 import RelationSummary from '@/components/RelationSummary.vue'
+import MediaInput from '@/components/MediaInput.vue'
+import MediaSummary from '@/components/MediaSummary.vue'
 import ScheduleCalendar from './ScheduleCalendar.vue'
 
 // 类型守卫：处理 unknown 类型的 error 参数
@@ -94,6 +104,151 @@ const isAllSelected = computed(() => {
   return entries.value.length > 0 && selectedIds.value.size === entries.value.length
 })
 
+/**
+ * 后端 populate 字段名的白名单（`admin/internal/handler/populate_param.go` 的
+ * `populateNameRe`，两端必须一致）。
+ *
+ * 前端先按同一条规则过滤：白名单外的字段名会让**整个列表请求** 400（后端不静默截断），
+ * 而 `contful_fields.name` 在创建时并未强制 ASCII 字符集 —— 一个中文名的 relation 字段
+ * 就会把整页打挂。滤掉后退回 `options?ids=` 回查路径，功能不受影响。
+ */
+const POPULATE_NAME_RE = /^[A-Za-z0-9_-]+$/
+/** 字段名长度上限（与后端 maxPopulateNameLen / contful_fields.name 的 varchar(200) 对齐） */
+const POPULATE_NAME_MAX_LEN = 200
+/** 单请求 populate 字段数上限（与后端 maxPopulateFields 对齐） */
+const POPULATE_MAX_FIELDS = 5
+
+/**
+ * 列表请求要 populate 的字段名（逗号分隔，空串表示不传该参数）。
+ *
+ * 只覆盖**可见列**（表格只渲染 `fields.slice(0, 1)`，见 F24）：populate 会把不可见
+ * relation / media 字段的摘要也算进响应体积（×N），而编辑弹窗本来就只多发 1 个
+ * `options?ids=` 请求，收益不成正比（架构 §6.4 决策）。
+ *
+ * v1.8.0：类型白名单从 `relation` 扩到 `POPULATE_FIELD_TYPES`（relation + media）。
+ * media 字段必须走这里，否则列表列只能回退 `/assets?ids=`，AC9（额外请求数 = 0）不成立。
+ */
+const populateParam = computed<string>(() => {
+  const visible = (selectedType.value?.fields ?? []).slice(0, 1)
+  const names = visible
+    .filter(
+      (f) =>
+        POPULATE_FIELD_TYPES.includes(f.field_type) &&
+        typeof f.name === 'string' &&
+        f.name.length > 0 &&
+        f.name.length <= POPULATE_NAME_MAX_LEN &&
+        POPULATE_NAME_RE.test(f.name),
+    )
+    .map((f) => f.name)
+  // 可见列只有 1 个，cap 纯属防御（与后端 maxPopulateFields 一致）
+  return names.slice(0, POPULATE_MAX_FIELDS).join(',')
+})
+
+/**
+ * 本次列表请求**已经**populate 的字段名集合。
+ *
+ * 列表里的 `<MediaSummary>` 用它作为回退判据（`populate-requested`）：
+ * 已请求过 populate 时即使 `_resolved` 为空（asset 已删 / 跨站）也**不回退**
+ * `/assets?ids=`，保证 AC9 的「额外请求数 = 0」（F28；不能用 `resolved?.length` 判断）。
+ */
+const populateFieldSet = computed<Set<string>>(() => {
+  const set = new Set<string>()
+  const param = populateParam.value
+  if (!param) return set
+  for (const name of param.split(',')) {
+    if (name) set.add(name)
+  }
+  return set
+})
+
+/**
+ * 编辑弹窗的 populate 参数：覆盖**全部** media / relation 字段（表单要渲染所有字段）。
+ *
+ * 与列表的 populate 不同，这里不限可见列（弹窗里每列都可见）；仍受后端上限
+ * （≤5 个字段 + 字段名白名单）约束，超限的字段退回各自组件的回查路径。
+ * 作用：打开弹窗时一次拿到 `_resolved`，媒体/关联标签 **0 额外请求**（AC9 的同源收益）。
+ */
+const editPopulateParam = computed<string>(() => {
+  const all = selectedType.value?.fields ?? []
+  const names = all
+    .filter(
+      (f) =>
+        POPULATE_FIELD_TYPES.includes(f.field_type) &&
+        typeof f.name === 'string' &&
+        f.name.length > 0 &&
+        f.name.length <= POPULATE_NAME_MAX_LEN &&
+        POPULATE_NAME_RE.test(f.name),
+    )
+    .map((f) => f.name)
+  return names.slice(0, POPULATE_MAX_FIELDS).join(',')
+})
+
+/**
+ * 用条目详情里的 `_resolved` 预热标签缓存（**0 请求**）
+ *
+ * media → 资源摘要缓存（`prewarmAssets`）；relation → 条目标签缓存（`prewarmRelationLabels`）。
+ * 之后 `MediaInput` / `RelationInput` 挂载时的 `ensure*` 全部命中缓存，不再打接口。
+ *
+ * @param entry 详情响应（含 `_resolved`）
+ */
+const prewarmResolvedLabels = (entry: Entry | null | undefined) => {
+  const fields = selectedType.value?.fields ?? []
+  for (const field of fields) {
+    if (field.field_type === 'media') {
+      prewarmAssets(resolvedAssets(entry, field.name))
+    } else if (field.field_type === 'relation') {
+      prewarmRelationLabels(resolvedRelations(entry, field.name))
+    }
+  }
+}
+
+/**
+ * 反向引用（只读）：当前编辑中的条目被哪些条目引用。
+ *
+ * 空数组 → 整块不渲染（后端保证空结果是 `[]` 而不是 null）。
+ */
+const entryReferences = ref<ReferencingEntry[]>([])
+/** 请求序号：弹窗快速切换 / 关闭时，用它丢弃过期的响应 */
+let referencesRequestSeq = 0
+
+/**
+ * 加载反向引用（静默失败：只读辅助信息，不打断编辑流程）。
+ *
+ * @param entryId 被引用的条目 ID
+ */
+const loadEntryReferences = async (entryId: string) => {
+  referencesRequestSeq += 1
+  const seq = referencesRequestSeq
+  try {
+    const res = await getEntryReferences(entryId)
+    if (seq !== referencesRequestSeq) return
+    const list = res.data
+    entryReferences.value = Array.isArray(list) ? list : []
+  } catch {
+    if (seq !== referencesRequestSeq) return
+    entryReferences.value = []
+  }
+}
+
+/** 清空反向引用状态（关闭弹窗 / 切换条目时）；同时作废在途请求 */
+const resetEntryReferences = () => {
+  referencesRequestSeq += 1
+  entryReferences.value = []
+}
+
+/** 反向引用区块是否有内容可渲染 */
+const hasReferences = computed<boolean>(() => entryReferences.value.length > 0)
+
+/**
+ * 反向引用条目的展示文本：`schema_name · title`
+ * @param ref 后端返回的引用方摘要
+ */
+const referenceLabel = (ref: ReferencingEntry): string => {
+  const title = ref?.title || ref?.entry_id?.slice(0, 8) || '-'
+  const schema = ref?.schema_name || ''
+  return schema ? `${schema} · ${title}` : title
+}
+
 const selectedCount = computed(() => selectedIds.value.size)
 const hasSelected = computed(() => selectedIds.value.size > 0)
 
@@ -132,7 +287,7 @@ const loadEntries = async () => {
   loading.value = true
   selectedIds.value.clear()
   try {
-    const params: any = {
+    const params: EntryListFilter = {
       page: page.value,
       page_size: pageSize.value,
       schema_id: selectedType.value.id,
@@ -140,10 +295,14 @@ const loadEntries = async () => {
       sort_order: sortOrder.value,
     }
     if (statusFilter.value) {
-      params.status = statusFilter.value
+      params.status = statusFilter.value as EntryListFilter['status']
     }
     if (searchKeyword.value) {
       params.keyword = searchKeyword.value
+    }
+    // 空串 → 不带该参数（请求与 v1.6.11 完全一致，最大化 AC1 的回归面）
+    if (populateParam.value) {
+      params.populate = populateParam.value
     }
     const res = await getEntries(params)
     entries.value = res.data?.items || []
@@ -166,18 +325,25 @@ const selectType = (type: ContentSchema) => {
 const openCreateModal = () => {
   editingEntry.value = null
   formData.value = {}
+  resetEntryReferences()
   showModal.value = true
 }
 
 // 打开编辑弹窗
 const openEditModal = async (entry: Entry) => {
   try {
-    const res = await getEntry(entry.id)
+    // 带 populate：一次拿回 media / relation 字段的 `_resolved` 摘要（v1.8.0），
+    // 弹窗里的媒体与关联标签直接命中缓存 → 0 额外请求
+    const res = await getEntry(entry.id, editPopulateParam.value || undefined)
     editingEntry.value = res.data
     formData.value = { ...res.data.values || {} }
+    prewarmResolvedLabels(res.data)
     scheduledPublishTime.value = res.data.scheduled_publish_time || ''
     scheduledUnpublishTime.value = res.data.scheduled_unpublish_time || ''
     showModal.value = true
+    // 反向引用区块（只读）：不 await，不阻塞弹窗打开；失败静默
+    entryReferences.value = []
+    void loadEntryReferences(res.data.id)
   } catch (error) {
     handleError(error)
   }
@@ -190,6 +356,7 @@ const closeModal = () => {
   formData.value = {}
   scheduledPublishTime.value = ''
   scheduledUnpublishTime.value = ''
+  resetEntryReferences()
 }
 
 // 提交表单
@@ -650,6 +817,14 @@ onMounted(() => {
                     <RelationSummary
                       v-if="field.field_type === 'relation'"
                       :value="entry.values?.[field.name]"
+                      :resolved="resolvedRelations(entry, field.name)"
+                    />
+                    <!-- media 列（v1.8.0）：吃 `_resolved`，populate 已请求过则 0 额外请求（AC9） -->
+                    <MediaSummary
+                      v-else-if="field.field_type === 'media'"
+                      :value="entry.values?.[field.name]"
+                      :resolved="resolvedAssets(entry, field.name)"
+                      :populate-requested="populateFieldSet.has(field.name)"
                     />
                     <template v-else>{{ formatFieldValue(entry.values?.[field.name]) }}</template>
                   </td>
@@ -859,6 +1034,18 @@ onMounted(() => {
             />
           </t-form-item>
 
+          <!-- media（v1.8.0）：值形态 {"asset_ids":["<uuid>"]}，P0 单选 -->
+          <t-form-item
+            v-else-if="field.field_type === 'media'"
+            :label="`${field.label}${((field as any).required ? ' *' : '')}`"
+          >
+            <MediaInput
+              :model-value="formData[field.name]"
+              @update:model-value="(val: any) => formData[field.name] = val"
+              :field="field"
+            />
+          </t-form-item>
+
           <!-- fallback: text input -->
           <t-form-item
             v-else
@@ -917,6 +1104,19 @@ onMounted(() => {
           </t-form-item>
         </t-col>
       </t-row>
+
+      <!-- 反向引用（只读）：被哪些条目引用。0 条时整块不渲染（后端保证空结果是 []） -->
+      <template v-if="hasReferences">
+        <t-divider>{{ t('content.referencedBy') }}</t-divider>
+        <div class="references-block">
+          <ul class="references-list">
+            <li v-for="ref in entryReferences" :key="ref.entry_id" class="references-item">
+              <span class="references-label" :title="ref.entry_id">{{ referenceLabel(ref) }}</span>
+              <span v-if="ref.updated_at" class="references-time">{{ formatDate(ref.updated_at) }}</span>
+            </li>
+          </ul>
+        </div>
+      </template>
     </t-dialog>
 </template>
 
@@ -1182,5 +1382,49 @@ tr.selected {
   font-size: 14px;
   color: var(--color-text-secondary);
   margin: 0 0 24px;
+}
+
+/* === 反向引用（只读区块，v1.7.0） === */
+.references-block {
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.references-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.references-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.references-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text);
+}
+
+.references-time {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 </style>

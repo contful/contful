@@ -265,7 +265,14 @@
     "searchEntries": "Search entries...",
     "noMatch": "No matches found",
     "selectedEntries": "Selected Entries",
-    "relationHint": "Choose the entries to link"
+    "relationHint": "Choose the entries to link",
+    "mediaMultiple": "Multiple media",
+    "mediaMultipleHint": "Multi-select takes effect in a later version; the setting is stored but only one asset can be chosen for now",
+    "mediaAssetTypes": "Allowed asset types",
+    "mediaAssetTypesHint": "Leave unchecked to allow all types",
+    "mediaMaxCount": "Max count",
+    "mediaMaxCountPlaceholder": "Only applies to multi-select",
+    "mediaMaxCountHint": "Only applies to multi-select; fixed to 1 in this version"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -336,7 +343,9 @@
     "clearSiteCacheConfirmBody": "This will clear all content cache for this site (all schemas). Continue?",
     "clearSiteCacheConfirm": "Confirm Clear",
     "clearSchemaCacheTitle": "Confirm schema cache clear",
-    "clearSchemaCacheBody": "This will clear the cache for \"{schema}\". Continue?"
+    "clearSchemaCacheBody": "This will clear the cache for \"{schema}\". Continue?",
+    "referencedBy": "Referenced by",
+    "noReferences": "No references"
   },
   "media": {
     "title": "Media Library",
@@ -390,6 +399,30 @@
     "allFiles": "All Files",
     "selectFolder": "Upload to",
     "noFolder": "Root"
+  },
+  "mediaInput": {
+    "select": "Select asset",
+    "change": "Change asset",
+    "remove": "Remove",
+    "empty": "No asset selected",
+    "assetDeleted": "Asset deleted",
+    "notSupportedMultiple": "This version only supports single-select media; multi-select is coming later",
+    "assetTypes": {
+      "image": "Image",
+      "video": "Video",
+      "audio": "Audio",
+      "document": "Document",
+      "file": "File"
+    }
+  },
+  "mediaPicker": {
+    "title": "Select media asset",
+    "searchPlaceholder": "Search asset name...",
+    "noAssets": "No assets in the media library",
+    "empty": "No matching assets",
+    "noPermission": "No access to the media library (asset:read permission required)",
+    "loadFailed": "Failed to load media assets",
+    "selectedCount": "{count} selected"
   },
   "users": {
     "title": "User Management",

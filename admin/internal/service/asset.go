@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/contful/contful/admin/internal/storage"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // 常见 MIME 类型
@@ -399,33 +401,165 @@ func (s *AssetService) Update(ctx context.Context, id uuid.UUID, req *model.Asse
 	return asset, nil
 }
 
-// Delete 删除资源
-func (s *AssetService) Delete(ctx context.Context, id uuid.UUID) error {
-	asset, err := s.assetRepo.GetByID(ctx, id)
+// ============ 删除保护（v1.8.0 / Q4 / 共享知识第 21 条） ============
+
+// ErrAssetNotFound 资源不存在或不属于当前站点（handler 映射 404，不泄露存在性）
+var ErrAssetNotFound = errors.New("asset not found")
+
+// ErrAssetFolderNotFound 文件夹不存在或不属于当前站点（handler 映射 404）
+var ErrAssetFolderNotFound = errors.New("asset folder not found")
+
+// ErrAssetInUse 资源（或文件夹内资源）正被内容引用，删除被拒（handler 映射 409）
+var ErrAssetInUse = errors.New("asset is referenced by content")
+
+// AssetInUseError 资源被内容引用错误（携带被禁明细，→ 409）。
+//
+// 两种形态共用这一个错误类型（handler 只需一个 409 分支）：
+//   - 资源删除被拦：Blocked 非空，data 给出 blocked[{asset_id,name,used_count}]；
+//   - 文件夹删除被拦：FolderID/FolderBlockedCount 非空，data 给出 folder_id + blocked_count
+//     （文件夹下资源可能很多，逐个列 blocked[] 只会把响应撑爆）。
+type AssetInUseError struct {
+	Blocked            []model.AssetInUseItem
+	FolderID           *uuid.UUID
+	FolderBlockedCount int
+}
+
+// Error 实现 error 接口（msg 直接作为 409 的可读文案）
+func (e *AssetInUseError) Error() string {
+	if e.FolderID != nil || e.FolderBlockedCount > 0 {
+		return fmt.Sprintf("文件夹内有 %d 个资源正被内容引用，无法删除", e.FolderBlockedCount)
+	}
+	if len(e.Blocked) == 1 {
+		return fmt.Sprintf("资源正被 %d 处内容引用，无法删除", e.Blocked[0].UsedCount)
+	}
+	return fmt.Sprintf("%d 个资源正被内容引用，无法删除", len(e.Blocked))
+}
+
+// Is 让 errors.Is(err, ErrAssetInUse) 成立（handler 的 409 分支唯一依据）
+func (e *AssetInUseError) Is(target error) bool {
+	return target == ErrAssetInUse
+}
+
+// assetInUseItemOf 资源 → 409 明细项（唯一实现点）
+func assetInUseItemOf(a model.Asset) model.AssetInUseItem {
+	return model.AssetInUseItem{
+		AssetID:   a.ID,
+		Name:      a.Name,
+		UsedCount: a.UsedCount,
+	}
+}
+
+// blockedAssetsOf 从一批资源里挑出被引用的（used_count > 0），按引用数降序、id 升序稳定排序。
+//
+// 稳定排序的理由：同一批 ids 每次返回的 blocked[] 顺序必须一致，否则前端提示与
+// 接口断言都会随机抖动（map 遍历顺序不可依赖）。
+// 无被引用资源时返回 nil（调用方据此不抛 409）。
+func blockedAssetsOf(assets []model.Asset) []model.AssetInUseItem {
+	var blocked []model.AssetInUseItem
+	for _, a := range assets {
+		if a.UsedCount > 0 {
+			blocked = append(blocked, assetInUseItemOf(a))
+		}
+	}
+	if len(blocked) == 0 {
+		return nil
+	}
+	sort.SliceStable(blocked, func(i, j int) bool {
+		if blocked[i].UsedCount != blocked[j].UsedCount {
+			return blocked[i].UsedCount > blocked[j].UsedCount
+		}
+		return blocked[i].AssetID.String() < blocked[j].AssetID.String()
+	})
+	return blocked
+}
+
+// Delete 删除资源（带引用保护 + 站点归属校验）。
+//
+// 规则（v1.8.0 / F9 / F16 / 共享知识第 21 条）：
+//   - siteID 必传：不在本站 / 已软删 / 不存在 → ErrAssetNotFound（handler 404）——
+//     **跨站与不存在同一响应**，不泄露存在性（关闭 v1.7.x 的跨站删除面）；
+//   - used_count > 0 且 !force → *AssetInUseError（handler 409 + data.blocked[]）；
+//   - force=true → 逃生阀，照旧删除（记 Warn 日志）。引用方读侧已由 populate 静默跳过，
+//     不会 500（D4）。
+//
+// 注意：不做部分成功、不做「先删文件再校验」—— 校验全部在任何写操作之前完成。
+func (s *AssetService) Delete(ctx context.Context, siteID uuid.UUID, id uuid.UUID, force bool) error {
+	assets, err := s.assetRepo.GetByIDsAndSite(ctx, siteID, []uuid.UUID{id})
 	if err != nil {
 		return err
 	}
+	if len(assets) == 0 {
+		return ErrAssetNotFound // 不存在 / 跨站 / 已软删 → 同一响应
+	}
+	asset := assets[0]
+
+	if blocked := blockedAssetsOf(assets); len(blocked) > 0 {
+		if !force {
+			return &AssetInUseError{Blocked: blocked}
+		}
+		// 逃生阀：记录越过引用保护的行为，便于事后追溯（引用方届时读侧降级为占位）
+		log.Warn().
+			Str("site_id", siteID.String()).
+			Str("asset_id", asset.ID.String()).
+			Int("used_count", asset.UsedCount).
+			Msg("asset deleted with force=true while referenced by content")
+	}
 
 	// 删除存储文件（不阻塞 DB 删除）
-	_ = s.storageProvider.Delete(ctx, asset.Path)
+	if s.storageProvider != nil {
+		_ = s.storageProvider.Delete(ctx, asset.Path)
+	}
 
-	// 删除数据库记录
+	// 删除数据库记录（软删除）
 	return s.assetRepo.Delete(ctx, id)
 }
 
-// BatchDelete 批量删除
-func (s *AssetService) BatchDelete(ctx context.Context, ids []uuid.UUID) error {
-	// 先查所有资产获取路径
-	assets, _ := s.assetRepo.GetByIDs(ctx, ids)
-	var allPaths []string
-	for _, a := range assets {
-		allPaths = append(allPaths, a.Path)
-	}
-	if len(allPaths) > 0 {
-		_ = s.storageProvider.DeleteMulti(ctx, allPaths)
+// BatchDelete 批量删除（整批校验，不部分成功）。
+//
+// 为什么不部分成功：删文件不可回滚 —— 一旦删了 3 个里的 2 个再报 409，用户看到错误
+// 但数据已经变了。所以**整批拒绝**（与条目批量删除的「部分成功」语义刻意不同）。
+//
+// 规则：
+//   - 去重后的 ids 里只要有一个不在本站（不存在 / 跨站 / 软删）→ 整批 ErrAssetNotFound（404）；
+//   - 任一资源 used_count > 0 且 !force → 整批 *AssetInUseError（409，blocked 列出全部被引用资源）；
+//   - force=true → 全部删除（记 Warn 日志）。
+func (s *AssetService) BatchDelete(ctx context.Context, siteID uuid.UUID, ids []uuid.UUID, force bool) error {
+	uniqueIDs := dedupeUUIDs(ids)
+	if len(uniqueIDs) == 0 {
+		return nil
 	}
 
-	return s.assetRepo.BatchDelete(ctx, ids)
+	assets, err := s.assetRepo.GetByIDsAndSite(ctx, siteID, uniqueIDs)
+	if err != nil {
+		return err
+	}
+	if len(assets) != len(uniqueIDs) {
+		// 有 id 不在本站（不存在 / 跨站 / 已软删）→ 整批拒绝，不泄露是哪一个
+		return ErrAssetNotFound
+	}
+
+	if blocked := blockedAssetsOf(assets); len(blocked) > 0 {
+		if !force {
+			return &AssetInUseError{Blocked: blocked}
+		}
+		log.Warn().
+			Str("site_id", siteID.String()).
+			Int("blocked_count", len(blocked)).
+			Msg("assets batch deleted with force=true while referenced by content")
+	}
+
+	// 先删存储文件（不阻塞 DB 删除）
+	if s.storageProvider != nil {
+		paths := make([]string, 0, len(assets))
+		for _, a := range assets {
+			paths = append(paths, a.Path)
+		}
+		if len(paths) > 0 {
+			_ = s.storageProvider.DeleteMulti(ctx, paths)
+		}
+	}
+
+	return s.assetRepo.BatchDelete(ctx, uniqueIDs)
 }
 
 // ============ Folder 操作 ============
@@ -528,7 +662,46 @@ func (s *AssetService) UpdateFolder(ctx context.Context, id uuid.UUID, req *mode
 	return folder, nil
 }
 
-// DeleteFolder 删除文件夹
-func (s *AssetService) DeleteFolder(ctx context.Context, id uuid.UUID) error {
+// DeleteFolder 删除文件夹（带引用保护 + 站点归属校验，F16）。
+//
+// F16：AssetRepository.DeleteFolder 在事务里直接把文件夹下的资源删掉，会**绕过**单资源的
+// used_count 保护，所以这里必须先用 CountReferencedInFolder 拦一道。
+//
+// 规则：
+//   - 文件夹不在本站 / 不存在 / 已软删 → ErrAssetFolderNotFound（404，不泄露存在性）；
+//   - 文件夹（含子孙文件夹）内 used_count > 0 的资源数 > 0 且 !force → *AssetInUseError（409）；
+//   - force=true → 照旧删除（记 Warn 日志）。
+//
+// ⚠️ 已知边界（U5 / N-1）：仓库层的 DeleteFolder 只递归一层子文件夹，本次的拦截范围
+// （CountReferencedInFolder 用递归 CTE）**覆盖得比删除范围更广**——即多拦不会漏删，
+// 但文件夹删除本身仍可能残留孙级资源，属既有缺陷，本期不修（另开 issue）。
+func (s *AssetService) DeleteFolder(ctx context.Context, siteID uuid.UUID, id uuid.UUID, force bool) error {
+	folder, err := s.assetRepo.GetFolderByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAssetFolderNotFound
+		}
+		return err
+	}
+	if folder.SiteID != siteID {
+		return ErrAssetFolderNotFound // 跨站 → 与不存在同一响应
+	}
+
+	count, err := s.assetRepo.CountReferencedInFolder(ctx, siteID, id)
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		if !force {
+			folderID := folder.ID
+			return &AssetInUseError{FolderID: &folderID, FolderBlockedCount: int(count)}
+		}
+		log.Warn().
+			Str("site_id", siteID.String()).
+			Str("folder_id", folder.ID.String()).
+			Int64("blocked_count", count).
+			Msg("asset folder deleted with force=true while containing referenced assets")
+	}
+
 	return s.assetRepo.DeleteFolder(ctx, id)
 }

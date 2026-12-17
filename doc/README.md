@@ -12,7 +12,11 @@
 | 🇭🇰 繁體中文 | [README_zh-TW.md](README_zh-TW.md) |
 | 🇺🇸 English | [README_en.md](README_en.md) |
 | 🇰🇷 한국어 | [README_ko.md](README_ko.md) |
-| 🇯🇵 日本語 | [README_ja.md) |
+| 🇯🇵 日本語 | [README_ja.md](README_ja.md) |
+| 🇪🇸 Español | [README_es.md](README_es.md) |
+| 🇧🇷 Português | [README_pt.md](README_pt.md) |
+| 🇷🇺 Русский | [README_ru.md](README_ru.md) |
+| 🇮🇷 فارسی | [README_fa.md](README_fa.md) |
 
 ---
 
@@ -35,6 +39,7 @@ Every documentation page has language switch links at the top for easy switching
 | 内容 | 描述 |
 |------|------|
 | [快速开始](README_zh-CN.md#快速开始) | Quick Start / クイックスタート |
+| [功能特性](README_zh-CN.md#功能特性) | Features / 機能 |
 | [技术栈](README_zh-CN.md#技术栈) | Tech Stack / 技術スタック |
 | [项目结构](README_zh-CN.md#项目结构) | Project Structure / プロジェクト構造 |
 | [脚本说明](README_zh-CN.md#脚本说明) | Script Reference / スクリプト一覧 |

@@ -5,8 +5,13 @@ package service
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,9 +23,10 @@ import (
 const CacheTTL = 30 * time.Minute
 
 // CacheKeyPrefix 缓存键前缀（Admin 与 OpenAPI 共用规范）
-// 格式: contful:content:{siteID}:{slug}:{locale}:{sort}:{order}:{page}:{size}
-//       contful:content:{siteID}:{slug}:{entryID}
-// 列表与详情通过冒号分隔的段数区分（列表 8 段 vs 详情 6 段）
+// 列表 8/9 段: contful:content:{siteID}:{slug}:{locale}:{sort}:{order}:{page}:{size}[:p=<hash>]
+// 详情 4/5 段: contful:content:{siteID}:{slug}:{entryID}[:p=<hash>]
+// 列表与详情通过冒号分隔的段数区分（段数 = 冒号分隔部分数 − 1，去掉最前面的 "contful"）；
+// v1.7.0 起末尾可能多一段 `:p=<sha1[:8]>`（populate 的 canonical 段，空 populate 不加段）。
 const CacheKeyPrefix = "contful:content:"
 
 // CacheService Redis 缓存服务
@@ -33,17 +39,54 @@ func NewCacheService(rdb *redis.Client) *CacheService {
 	return &CacheService{rdb: rdb}
 }
 
+// PopulateHash 把 populate 字段集压成 canonical 短哈希段。
+//
+//   - 空输入 → ""，**不加段**：老 key 100% 保留，上线零冷启动（AC1 的缓存侧等价物）；
+//   - 规范化：丢弃空名 → sort → 去重 → "," join → sha1 → hex[:8]；
+//     因此 `?populate=a,b` 与 `?populate=b,a` 命中同一个 key（AC10）；
+//   - 固定 8 字符（+ `:p=` = 10 字符），不随字段名长度或字段数增长（R4）。
+func PopulateHash(fields []string) string {
+	names := make([]string, 0, len(fields))
+	for _, name := range fields {
+		if name == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+
+	sort.Strings(names) // 排序后才能用 Compact 做真正的去重
+	names = slices.Compact(names)
+	sum := sha1.Sum([]byte(strings.Join(names, ",")))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// appendPopulateSegment 在缓存 key 末尾追加 `:p=<hash>` 段；hash 为空时原样返回（不加段）。
+//
+// 段位固定在末尾：`{site}:*` / `{site}:{slug}:*` 的 SCAN 通配继续匹配，
+// 因此失效逻辑（InvalidateSite / InvalidateContentSchema）零改动（F16）。
+func appendPopulateSegment(key, populateHash string) string {
+	if populateHash == "" {
+		return key
+	}
+	return key + ":p=" + populateHash
+}
+
 // GetEntryListKey 生成内容列表缓存键
-// 格式: contful:content:{siteID}:{slug}:{locale}:{sort}:{order}:{page}:{size}
-func (s *CacheService) GetEntryListKey(siteID uuid.UUID, slug, locale, sortField, sortOrder string, page, pageSize int) string {
-	return fmt.Sprintf("%s%s:%s:%s:%s:%s:%d:%d",
+// 格式: contful:content:{siteID}:{slug}:{locale}:{sort}:{order}:{page}:{size}[:p=<hash>]
+func (s *CacheService) GetEntryListKey(siteID uuid.UUID, slug, locale, sortField, sortOrder string, page, pageSize int, populateHash string) string {
+	key := fmt.Sprintf("%s%s:%s:%s:%s:%s:%d:%d",
 		CacheKeyPrefix, siteID.String(), slug, locale, sortField, sortOrder, page, pageSize)
+	return appendPopulateSegment(key, populateHash)
 }
 
 // GetEntryDetailKey 生成内容详情缓存键
-// 格式: contful:content:{siteID}:{slug}:{entryID}
-func (s *CacheService) GetEntryDetailKey(siteID uuid.UUID, slug string, entryID uuid.UUID) string {
-	return fmt.Sprintf("%s%s:%s:%s", CacheKeyPrefix, siteID.String(), slug, entryID.String())
+// 格式: contful:content:{siteID}:{slug}:{entryID}[:p=<hash>]
+func (s *CacheService) GetEntryDetailKey(siteID uuid.UUID, slug string, entryID uuid.UUID, populateHash string) string {
+	key := fmt.Sprintf("%s%s:%s:%s", CacheKeyPrefix, siteID.String(), slug, entryID.String())
+	return appendPopulateSegment(key, populateHash)
 }
 
 // GetSitePattern 生成站点内容缓存匹配模式（用于清除该站点所有内容缓存）

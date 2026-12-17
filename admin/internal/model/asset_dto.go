@@ -107,6 +107,59 @@ type AssetListFilter struct {
 	Extension *string         `json:"extension"`
 	Tag       *string         `json:"tag"`
 	Keyword   *string         `json:"keyword"` // 搜索名称
+	// IDs 按 ID 批量回查（GET /assets?ids=，v1.8.0，对称 options?ids=）。
+	// 非空时**忽略** FolderID / Type / Extension / Tag / Keyword（ids 优先），
+	// total = 命中数，排序仍按 created_time DESC。
+	IDs []uuid.UUID `json:"ids"`
+}
+
+// AssetSummaryItem media 字段 populate 后的资源摘要（`_resolved[fieldName][]`）。
+//
+// 契约：与 relation 的 `_resolved` 同属一个命名空间、**同样恒为数组**（P0 单选也是 1 元素数组），
+// 元素字段足够前端渲染缩略图/文件名 + 后续 P1 多选不改结构。
+// `url` 直接用上传时落库的 `asset.url`（`{storage.base_url}/{key}`，F17），读侧不重新拼。
+type AssetSummaryItem struct {
+	ID           uuid.UUID `json:"id"`
+	Type         string    `json:"type"`
+	Name         string    `json:"name"`
+	OriginalName string    `json:"original_name"`
+	URL          string    `json:"url"`
+	ThumbnailURL *string   `json:"thumbnail_url,omitempty"`
+	MimeType     string    `json:"mime_type"`
+	Width        *int      `json:"width,omitempty"`
+	Height       *int      `json:"height,omitempty"`
+	Alt          string    `json:"alt,omitempty"`
+	Title        string    `json:"title,omitempty"`
+}
+
+// AssetSummaryOf 从 model.Asset 取摘要（唯一实现点，避免 N 处重复挑字段）。
+//
+// 读侧（ResolveAssetRefs → resolveAssetItems）与任何需要资源摘要的地方都走这里，
+// 字段增删只改这一处，摘要契约不会在多处漂移。
+func AssetSummaryOf(a Asset) AssetSummaryItem {
+	return AssetSummaryItem{
+		ID:           a.ID,
+		Type:         string(a.Type),
+		Name:         a.Name,
+		OriginalName: a.OriginalName,
+		URL:          a.URL,
+		ThumbnailURL: a.ThumbnailURL,
+		MimeType:     a.MimeType,
+		Width:        a.Width,
+		Height:       a.Height,
+		Alt:          a.Alt,
+		Title:        a.Title,
+	}
+}
+
+// AssetInUseItem 删除保护 409 的 blocked[] 元素（v1.8.0，共享知识第 21 条）。
+//
+// 只带前端弹窗需要的三个字段：哪个资源、叫什么名、还被多少处内容引用。
+// 与 ReferencedError 的 409 同源形态（HTTP 409 + data.blocked[{…}]）。
+type AssetInUseItem struct {
+	AssetID   uuid.UUID `json:"asset_id"`
+	Name      string    `json:"name"`
+	UsedCount int       `json:"used_count"`
 }
 
 // AssetUploadRequest 上传请求

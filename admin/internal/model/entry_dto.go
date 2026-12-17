@@ -66,6 +66,9 @@ type EntryResponse struct {
 	CreatedTime    time.Time                `json:"created_time"`
 	UpdatedTime    time.Time                `json:"updated_time"`
 	Values         map[string]interface{}   `json:"values,omitempty"`
+	// Resolved populate 结果：map[fieldName][]EntryOptionItem
+	// 契约：元素是 options 接口同款的摘要（id/schema_id/schema_name/title/updated_at），
+	// **不是**完整 EntryResponse（v1.7.0 起收窄）。omitempty 保证不传 populate 时该键不出现。
 	Resolved       map[string]interface{}   `json:"_resolved,omitempty"`
 	ContentSchema    *ContentSchemaResponse     `json:"content_schema,omitempty"`
 }
@@ -95,6 +98,10 @@ type EntryListFilter struct {
 	SortField       string             `json:"sort_field"`       // 排序字段
 	SortOrder       string             `json:"sort_order"`       // 排序方向: asc, desc
 	RelationFilters map[string]string  `json:"-"`                // relation 反向过滤: map[field_name]ref_id
+	// WithValues 仅当请求带 ?populate= 时置 true：
+	// ListBySite 需要 Values(+Field) 才能展开 relation；不加时保持 v1.6.11 的 SQL 数不变。
+	// 内部开关，绝不出现在任何对外契约（json:"-"）。
+	WithValues bool `json:"-"`
 }
 
 // ToResponse 转换为响应

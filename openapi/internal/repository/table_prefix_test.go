@@ -17,7 +17,7 @@ import (
 //
 //	v1.3.0 的"表名统一加 contful_ 前缀"改造漏掉了整个 openapi 模块，
 //	导致 openapi 除 /health 外全部路由 500。T01 已逐处修好，本测试把修复固化：
-//	  1) 运行期断言：5 个 repository 模型的 TableName() 都以 contful_ 开头；
+//	  1) 运行期断言：6 个 repository 模型的 TableName() 都以 contful_ 开头；
 //	  2) 静态扫描：openapi 模块内不再出现"无前缀表名字面量"。
 //
 // 静态扫描的口径（为什么不是简单 grep）：
@@ -39,6 +39,9 @@ var unprefixedTableNames = []string{
 	"tokens",
 	"sites",
 	"system_config",
+	// v1.8.0：media 字段类型闭环新增 contful_assets 读取路径（repository/asset.go）。
+	// 不把 assets 补进名单，新文件里误写裸表名就抓不到（评审 F2 / 共享知识第 24 条）。
+	"assets",
 }
 
 // structTagMarkers 结构体标签行（json:/gorm:）里的字符串是字段名/列定义，不是表名。
@@ -53,7 +56,7 @@ var rawStringLiteralRe = regexp.MustCompile("`([^`]*)`")
 // sqlKeywordRe 判断一个字面量是否像 SQL（仓库内所有 SQL 关键字均为大写）。
 var sqlKeywordRe = regexp.MustCompile(`\b(SELECT|FROM|JOIN|INTO|UPDATE|DELETE|TABLE)\b`)
 
-// TestTableNamesPrefixed 运行期断言：repository 的 5 个模型都带 contful_ 前缀。
+// TestTableNamesPrefixed 运行期断言：repository 的 6 个模型都带 contful_ 前缀。
 //
 // 断言的是 TableName() 的返回值本身，不碰 DB —— 表名写错时 GORM 只会在查询时报
 // "relation does not exist"，而那时已经是线上 500（Issue #114 的表现）。
@@ -63,6 +66,7 @@ func TestTableNamesPrefixed(t *testing.T) {
 	var entry Entry
 	var schema ContentSchema
 	var token APIToken
+	var asset Asset
 
 	cases := []struct {
 		model    string
@@ -74,6 +78,8 @@ func TestTableNamesPrefixed(t *testing.T) {
 		{model: "Entry", table: entry.TableName(), wantName: tablePrefix + "entries"},
 		{model: "ContentSchema", table: schema.TableName(), wantName: tablePrefix + "schemas"},
 		{model: "APIToken", table: token.TableName(), wantName: tablePrefix + "tokens"},
+		// v1.8.0：media 字段类型的资源读取路径（评审 F2：Asset 也要进运行期断言）
+		{model: "Asset", table: asset.TableName(), wantName: tablePrefix + "assets"},
 	}
 
 	for _, tc := range cases {

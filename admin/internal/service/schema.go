@@ -44,6 +44,11 @@ var (
 	ErrSlugAlreadyExists   = errors.New("slug already exists")
 	ErrInvalidSlug         = errors.New("invalid slug format")
 	ErrCannotChangeKind    = errors.New("cannot change content type kind after creation")
+
+	// ErrInvalidFieldType 字段类型不在白名单内（v1.8.0：password 已从白名单移除）。
+	// handler 映射为 400。DTO 的 `binding:"oneof=…"` 是主闸门，这里是纵深防线
+	// （种子数据 / 企业版 / 直调服务层可绕过 DTO —— F19）。
+	ErrInvalidFieldType = errors.New("invalid field type")
 )
 
 // slug 正则：只允许字母、数字、连字符
@@ -262,6 +267,11 @@ func (s *SchemaService) CreateField(ctx context.Context, siteID uuid.UUID, conte
 		return nil, ErrContentSchemaNotFound
 	}
 
+	// 字段类型白名单（纵深防线：DTO 的 oneof 之外的第二道闸门，F19）
+	if !model.IsAllowedFieldType(req.FieldType) {
+		return nil, ErrInvalidFieldType
+	}
+
 	// 验证字段名格式（只能字母、数字、下划线）
 	name := strings.TrimSpace(req.Name)
 	if !isValidFieldName(name) {
@@ -378,6 +388,10 @@ func (s *SchemaService) UpdateField(ctx context.Context, siteID uuid.UUID, field
 		field.Description = *req.Description
 	}
 	if req.FieldType != nil {
+		// 字段类型白名单（纵深防线，与 CreateField 同一判定 —— F19）
+		if !model.IsAllowedFieldType(*req.FieldType) {
+			return nil, ErrInvalidFieldType
+		}
 		field.FieldType = *req.FieldType
 	}
 	if req.Config != nil {

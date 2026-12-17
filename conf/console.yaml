@@ -67,7 +67,7 @@ jwt:
 
 # 文件存储配置
 storage:
-  driver: local           # local / s3 / oss / cos / obs / minio
+  driver: local           # local / s3 / oss / cos / obs
   upload_dir: ./uploads
   max_upload_size_mb: 10
   base_url: /uploads

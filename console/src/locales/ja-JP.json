@@ -265,7 +265,14 @@
     "searchEntries": "エントリーを検索...",
     "noMatch": "一致する結果がありません",
     "selectedEntries": "選択済みエントリー",
-    "relationHint": "関連付けるエントリーを選択してください"
+    "relationHint": "関連付けるエントリーを選択してください",
+    "mediaMultiple": "複数メディア",
+    "mediaMultipleHint": "複数選択は今後のバージョンで有効になります。設定は保存されますが、現在は 1 件のみ選択できます",
+    "mediaAssetTypes": "許可する素材タイプ",
+    "mediaAssetTypesHint": "未選択の場合はすべてのタイプを許可",
+    "mediaMaxCount": "最大件数",
+    "mediaMaxCountPlaceholder": "複数選択時のみ有効",
+    "mediaMaxCountHint": "複数選択時のみ有効（このバージョンでは 1 固定）"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -336,7 +343,9 @@
     "clearSiteCacheConfirmBody": "このサイトのすべてのコンテンツキャッシュ（すべてのコンテンツモデル）を削除します。続行しますか？",
     "clearSiteCacheConfirm": "削除する",
     "clearSchemaCacheTitle": "モデルキャッシュの削除確認",
-    "clearSchemaCacheBody": "「{schema}」のコンテンツキャッシュを削除します。続行しますか？"
+    "clearSchemaCacheBody": "「{schema}」のコンテンツキャッシュを削除します。続行しますか？",
+    "referencedBy": "参照元のエントリ",
+    "noReferences": "参照なし"
   },
   "media": {
     "title": "Media Library",
@@ -390,6 +399,30 @@
     "allFiles": "All Files",
     "selectFolder": "Upload to",
     "noFolder": "Root"
+  },
+  "mediaInput": {
+    "select": "素材を選択",
+    "change": "素材を変更",
+    "remove": "削除",
+    "empty": "素材が選択されていません",
+    "assetDeleted": "素材は削除されました",
+    "notSupportedMultiple": "このバージョンは単一選択のみ対応しています（複数選択は今後のバージョンで提供）",
+    "assetTypes": {
+      "image": "画像",
+      "video": "動画",
+      "audio": "音声",
+      "document": "ドキュメント",
+      "file": "ファイル"
+    }
+  },
+  "mediaPicker": {
+    "title": "メディア素材を選択",
+    "searchPlaceholder": "素材名で検索...",
+    "noAssets": "メディアライブラリに素材がありません",
+    "empty": "一致する素材がありません",
+    "noPermission": "メディアライブラリへのアクセス権がありません（asset:read 権限が必要）",
+    "loadFailed": "メディア素材の読み込みに失敗しました",
+    "selectedCount": "{count} 件選択中"
   },
   "users": {
     "title": "User Management",

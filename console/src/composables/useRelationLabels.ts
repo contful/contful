@@ -12,7 +12,9 @@
  * - 模块级缓存 `labelMap`（键 `${schema_id}:${entry_id}`），任意组件读取都会建立响应式依赖；
  * - in-flight 去重，同一批 id 并发触发只发 1 个请求；
  * - 单次请求上限 100 个 id（与后端 `maxOptionIDs` 一致），超出自动分片；
- * - **静默失败**：标签是装饰性信息，接口异常不弹错，降级展示 id 前 8 位。
+ * - **静默失败**：标签是装饰性信息，接口异常不弹错，降级展示 id 前 8 位；
+ * - v1.7.0：新增 `prewarmRelationLabels`，用列表响应里的 `_resolved` 预热同一份缓存（**0 请求**），
+ *   列表页因此不再对每条 relation 打一次 options 回查（消除 N+1）。
  *
  * 使用方：`RelationInput.vue`（编辑态回填）、`RelationSummary.vue`（列表列摘要）。
  */
@@ -84,6 +86,23 @@ export function setRelationLabel(item: EntryOptionItem): void {
     schema_name: item.schema_name,
     title: item.title,
   }
+}
+
+/**
+ * 用后端已解析的摘要预热共享缓存（v1.7.0，**0 请求**）
+ *
+ * `GET /content/entries?populate=字段名` 的响应条目带 `_resolved[fieldName]`，
+ * 元素就是 options 接口同款的 `EntryOptionItem`。把它直接灌进 `labelMap`：
+ * 键仍是 `${schema_id}:${entry_id}`，因此 `RelationSummary` 的文本计算与
+ * `RelationInput` 的编辑态回填**都不需要改动**，读取侧自动命中。
+ *
+ * 同步、无网络、不抛错（`setRelationLabel` 内部对脏数据有守卫）。
+ *
+ * @param items 后端 `_resolved[fieldName]`（可为 null/undefined，表示未解析）
+ */
+export function prewarmRelationLabels(items: EntryOptionItem[] | null | undefined): void {
+  if (!Array.isArray(items)) return
+  for (const item of items) setRelationLabel(item)
 }
 
 /**
