@@ -5,6 +5,75 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.7.0] - 2026-12-17
+
+> 本版本聚焦「**relation populate 读侧展开**」：列表/详情一次请求带出被引用条目的摘要，
+> 消灭前端的 N+1 回查。**不传 `populate` 时三处响应与 v1.6.11 逐字节一致**（零争议兼容）；
+> 深度 2 嵌套展开排 v1.7.1。
+
+### Added
+
+- admin `GET /content/entries?populate=<field[,field]>`：列表页一次请求展开 relation 字段，
+  响应新增 `items[]._resolved.<field>[]`（最多 5 个字段、1 跳）
+- admin `GET /content/entries/:id?populate=`：单条查询改为同一套参数校验（此前直接 `strings.Split`，无任何上限校验）
+- OpenAPI REST `GET /api/v1/content/:slug?populate=` 与 `GET /api/v1/content/:slug/:id?populate=`：
+  点名字段的裸 refs 就地替换为摘要数组 `[{id, schema_slug, title, slug}]`；缓存 key 末尾追加
+  canonical 段 `:p=<sha1[:8]>`（`populate=a,b` 与 `populate=b,a` 同 key；不传 populate 时老 key 完全不变）
+- GraphQL：新增 `RelationRef { id schema title slug }` 对象类型，relation 字段返回 `[RelationRef]`
+- admin `GET /content/entries/:id/references`：反向引用只读查询（谁引用了本条目，含 `title` / `updated_at`，站点内隔离、`LIMIT 200`）
+- 控制台：列表 relation 列直接吃后端 `_resolved`（0 个额外请求）；条目编辑弹窗新增「被以下条目引用」只读区块
+- 控制台：`useRelationLabels.prewarmRelationLabels()` —— 用后端摘要预热共享标签缓存
+- i18n：新增 `content.referencedBy` / `content.noReferences`（9 个 locale 同步）
+
+### Changed
+
+- **BREAKING（GraphQL）**：relation 字段类型由 `String`（此前**恒为 `null`**，见下）改为 `[RelationRef]`，
+  取值由 `null` 改为数组（解析不到时为 `[]`）。GraphQL **没有** `?populate` 开关，因此不存在"不传就不变"的兼容路径，
+  现有查询需按下方迁移说明改写
+- **`_resolved` 载荷摘要化**：`GET /content/entries/:id?populate=author` 的 `_resolved.author[]` 元素由
+  「完整 `EntryResponse`（含 values / version_history）」收紧为 `EntryOptionItem` 摘要
+  `{id, schema_id, schema_name, title, updated_at}`；跨站与软删条目不再出现在结果里
+- populate 参数统一规则（admin 与 OpenAPI 双端一致）：1 跳上限、去重后 ≤ 5 个字段、字段名白名单
+  `^[A-Za-z0-9_-]{1,200}$`、结果 canonical 排序；超限一律 **400 且指出哪一项超限**
+- GraphQL `RelationRef.schema` 的值是 **schema slug**，而 relation 值载荷里的 `schema` 是 **schema UUID**（同名不同义）；
+  REST 侧用 `schema_slug` 规避歧义
+- 删除保护 409 响应的 `referencing_entries` 元素新增 `schema_id` / `schema_slug` / `title` / `updated_at`（只增字段，向后兼容）
+
+### Fixed
+
+- **`GET /content/entries/options` 路由未注册（N9，阻断级）**：`main.go` 从未注册该静态路由，
+  请求落到 `/content/entries/:id` → `uuid.Parse("options")` 失败 → 恒 400 `invalid entry id`。
+  结论：v1.6.10 的 relation 标签回填在**生产路径上从未生效**（前端静默吞错，退化成 id 前 8 位）。已注册路由
+- **跨站引用解析泄漏（N2）**：populate / 引用解析的批量查询缺 `site_id` 与 `deleted_time` 隔离，
+  任何站点的条目 UUID 都能被解析出标题。改为复用同时带 `e.site_id = ?` 与 `e.deleted_time IS NULL` 的原语，
+  并删除无隔离的 `GetByIDsWithValues`
+- **发布/更新/取消发布/删除后 OpenAPI 内容缓存不失效（R5）**：admin 侧内容变更后自动失效该站点
+  的 `contful:content:{site}:*`（含新增的 `:p=<hash>` 段）；只改 draft 不触发
+- `ListBySite`（不带 `schema_id` 的列表）缺 `Values` 预载导致 populate 恒空（R9）：仅在带 `populate` 时按需预载，
+  不传时 SQL 条数与 v1.6.11 完全一致
+- admin 列表关键词搜索 SQL 引用错表名 `ev.entry_id = entries.id`（真实表名 `contful_entries`）→ 已修正（N8②）
+- 删除 service 层死代码 `applyRelationFilter`（仓库层同名私有函数才是唯一在用的实现）（N8①）
+- 新增 `contful_entry_values (value jsonb_path_ops)` GIN 索引，加速反向引用查询的 `@>` 谓词（N6）；
+  存量库请单独执行 `db/upgrade_v1.7.0_gin_index.sql`（`CREATE INDEX CONCURRENTLY`，可与发布解耦）
+
+### Migration
+
+- **GraphQL 查询**：把 relation 字段从标量改为子选择集
+
+  ```graphql
+  # v1.6.11（此前恒为 null，读不到任何数据）
+  query { article(first: 20) { edges { author } } }
+
+  # v1.7.0
+  query { article(first: 20) { edges { author { id schema title slug } } } }
+  ```
+
+  `schema` 返回的是 schema slug；解析不到（未发布 / 软删 / 跨站 / 已删除）的引用不会出现在数组里。
+- **admin `_resolved` 消费方**：按 `EntryOptionItem`（`id/schema_id/schema_name/title/updated_at`）读取，
+  不要再按完整 `EntryResponse` 取 `values`（控制台此前未消费该字段，无影响）。
+- **`?populate=` 超限**：深度 > 1、字段数 > 5、单请求 ref 总数 > 200 一律返回 400 并指出超限项，
+  不做静默截断。深度 2 嵌套展开计划在 v1.7.1 提供。
+
 ## [1.6.11] - 2026-12-16
 
 ### Fixed
