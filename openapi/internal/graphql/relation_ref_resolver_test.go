@@ -70,7 +70,7 @@ func TestEntryToMapRelationKeysMatchGraphQLType(t *testing.T) {
 		refID: summaryOf(refID, "author", "张三", "zhang-san"),
 	}
 
-	result := (&Resolver{}).entryToMap(&entry, fields, refs)
+	result := (&Resolver{}).entryToMap(&entry, fields, refs, nil)
 	list := relationRefMaps(t, result, "author")
 	if len(list) != 1 {
 		t.Fatalf("author 应返回 1 个摘要，实际 %d 个", len(list))
@@ -123,7 +123,7 @@ func TestEntryToMapRelationPreservesRefsOrder(t *testing.T) {
 		idC: summaryOf(idC, "author", "C", "c"),
 	}
 
-	result := (&Resolver{}).entryToMap(&entry, fields, refs)
+	result := (&Resolver{}).entryToMap(&entry, fields, refs, nil)
 	list := relationRefMaps(t, result, "author")
 
 	got := make([]string, 0, len(list))
@@ -150,7 +150,7 @@ func TestEntryToMapRelationSkipsUnresolvedRefs(t *testing.T) {
 		fields := []repository.Field{{Name: "author", FieldType: "relation"}}
 		refs := map[uuid.UUID]repository.RefSummary{okID: summaryOf(okID, "author", "张三", "zhang-san")}
 
-		result := (&Resolver{}).entryToMap(&entry, fields, refs)
+		result := (&Resolver{}).entryToMap(&entry, fields, refs, nil)
 		list := relationRefMaps(t, result, "author")
 		if len(list) != 1 {
 			t.Fatalf("应只剩 1 个摘要（跨站被滤掉），实际 %d 个: %v", len(list), list)
@@ -167,7 +167,7 @@ func TestEntryToMapRelationSkipsUnresolvedRefs(t *testing.T) {
 		}
 		fields := []repository.Field{{Name: "author", FieldType: "relation"}}
 
-		result := (&Resolver{}).entryToMap(&entry, fields, nil) // 无任何摘要
+		result := (&Resolver{}).entryToMap(&entry, fields, nil, nil) // 无任何摘要
 		list := relationRefMaps(t, result, "author")
 		if list == nil {
 			t.Error("解析不到引用时应返回非 nil 空切片（nil 会让 GraphQL 返回 null）")
@@ -184,7 +184,7 @@ func TestEntryToMapRelationSkipsUnresolvedRefs(t *testing.T) {
 		}
 		fields := []repository.Field{{Name: "author", FieldType: "relation"}}
 
-		result := (&Resolver{}).entryToMap(&entry, fields, nil)
+		result := (&Resolver{}).entryToMap(&entry, fields, nil, nil)
 		list := relationRefMaps(t, result, "author")
 		if len(list) != 0 {
 			t.Errorf("非法 UUID 的 ref 应被跳过，实际 %v", list)
@@ -203,7 +203,7 @@ func TestEntryToMapRelationDoesNotLeakRawRefs(t *testing.T) {
 	fields := []repository.Field{{Name: "author", FieldType: "relation"}}
 	refs := map[uuid.UUID]repository.RefSummary{refID: summaryOf(refID, "author", "张三", "zhang-san")}
 
-	result := (&Resolver{}).entryToMap(&entry, fields, refs)
+	result := (&Resolver{}).entryToMap(&entry, fields, refs, nil)
 	list := relationRefMaps(t, result, "author")
 	if len(list) != 1 {
 		t.Fatalf("期望 1 个摘要，实际 %d", len(list))
@@ -221,7 +221,7 @@ func TestEntryToMapRelationMissingValueIsNull(t *testing.T) {
 	entry := repository.Entry{ID: uuid.New()}
 	fields := []repository.Field{{Name: "author", FieldType: "relation"}}
 
-	result := (&Resolver{}).entryToMap(&entry, fields, nil)
+	result := (&Resolver{}).entryToMap(&entry, fields, nil, nil)
 	got, ok := result["author"]
 	if !ok {
 		t.Fatal("resolver 输出应包含 author 键（值为 nil）")

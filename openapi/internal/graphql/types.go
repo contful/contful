@@ -6,17 +6,34 @@ import (
 	"github.com/graphql-go/graphql"
 )
 
-// AssetType 文件资源类型
+// AssetType 文件资源类型（media 字段的返回形态）。
+//
+// v1.8.0 变更（D4 / 评审 F11）：**全字段可空**（原 id / url / filename 是 NonNull）。
+// 理由：populate / media 类字段一律可空，不能把"数据缺失"变成"整个查询报错" ——
+// 此前只要有 media 数据，`Cannot return null for non-nullable field Asset.url`
+// 就会打挂整条查询（与 RelationRefType 的处理同源，共享知识第 22 条）。
+//
+// resolver 侧的对等保证（resolvers.go 的 case "media"）：
+// 解析到完整 asset 时**返回完整对象**（url / filename 必有值）；
+// asset 已被删 / 跨站 / 软删 → **整个字段返回 null**，绝不返回半残对象。
+//
+// 字段语义：`filename` = asset.original_name（原始文件名），`name` = asset.name（资源名），
+// `thumbnail` = asset.thumbnail_url，`duration` 单位秒（仅音视频有值）。
 var AssetType = graphql.NewObject(graphql.ObjectConfig{
 	Name: "Asset",
 	Fields: graphql.Fields{
-		"id":       &graphql.Field{Type: graphql.NewNonNull(graphql.ID)},
-		"url":      &graphql.Field{Type: graphql.NewNonNull(graphql.String)},
-		"filename": &graphql.Field{Type: graphql.NewNonNull(graphql.String)},
-		"mimeType": &graphql.Field{Type: graphql.String},
-		"size":     &graphql.Field{Type: graphql.Int},
-		"width":    &graphql.Field{Type: graphql.Int},
-		"height":   &graphql.Field{Type: graphql.Int},
+		"id":        &graphql.Field{Type: graphql.ID},     // ← 去 NonNull（契约放宽）
+		"url":       &graphql.Field{Type: graphql.String}, // ← 去 NonNull（F11 修复点）
+		"filename":  &graphql.Field{Type: graphql.String}, // ← 去 NonNull（F11 修复点）
+		"name":      &graphql.Field{Type: graphql.String}, // 新增（asset.name）
+		"mimeType":  &graphql.Field{Type: graphql.String},
+		"size":      &graphql.Field{Type: graphql.Int},
+		"width":     &graphql.Field{Type: graphql.Int},
+		"height":    &graphql.Field{Type: graphql.Int},
+		"duration":  &graphql.Field{Type: graphql.Float},  // 新增（音视频时长，秒）
+		"thumbnail": &graphql.Field{Type: graphql.String}, // 新增（thumbnail_url）
+		"alt":       &graphql.Field{Type: graphql.String}, // 新增
+		"title":     &graphql.Field{Type: graphql.String}, // 新增
 	},
 })
 

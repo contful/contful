@@ -77,7 +77,8 @@ func main() {
 	entryRepo := repository.NewEntryRepository(db)
 	csRepo := repository.NewContentSchemaRepository(db)
 	fieldRepo := repository.NewFieldRepository(db)
-	entrySvc := service.NewEntryService(entryRepo, csRepo, cacheSvc)
+	assetRepo := repository.NewAssetRepository(db) // v1.8.0：media 字段的只读资源路径
+	entrySvc := service.NewEntryService(entryRepo, csRepo, cacheSvc, assetRepo)
 
 	// 站点配置服务（从 sites.settings JSONB 读取）
 
@@ -253,7 +254,7 @@ func main() {
 	})
 
 	// GraphQL API（需 Token 认证）
-	gqlResolver := graphql.NewResolver(entryRepo, csRepo, fieldRepo)
+	gqlResolver := graphql.NewResolver(entryRepo, csRepo, fieldRepo, assetRepo)
 	gqlBuilder := graphql.NewSchemaBuilder(csRepo, fieldRepo, gqlResolver)
 	api.POST("/graphql", graphql.GraphQLHandler(gqlBuilder))
 	api.GET("/graphql", graphql.GraphQLHandler(gqlBuilder))
