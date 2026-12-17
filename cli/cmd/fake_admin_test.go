@@ -436,11 +436,11 @@ func (f *fakeAdmin) handleFieldItem(w http.ResponseWriter, r *http.Request, sche
 
 // entryWithoutValues 模拟 admin 的 POST/PUT 响应：**values 恒为空**。
 //
-// 根因（admin/internal/service/entry.go）：
-//   - Create/Update 都是 `entry.Values = values`，而 parseAndValidateValues 只设
-//     FieldID、**不设 Field 关联**；
-//   - model.EntryResponse.ToResponse() 是 `if v.Field != nil` 才收值 → resp.Values
-//     落成空 map，被 `json:"values,omitempty"` 省略。
+// 根因（admin 源码坐标，2026-12）：
+//   - service/entry.go:116（Create）/ :291（Update）都是 `entry.Values = values`，
+//     而 parseAndValidateValues（:717-721）只设 FieldID、**不设 Field 关联**；
+//   - model/entry_dto.go:161 的 `if v.Field != nil` 才收值 → resp.Values 落成空
+//     map，被 `json:"values,omitempty"` 省略。
 //
 // 只有 GET（GetByIDWithValues → Preload("Field")）才带 values。
 // 假服务端必须同样「GET 有 / POST·PUT 没有」——否则「CLI 拿 POST/PUT 响应去回写

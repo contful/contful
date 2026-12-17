@@ -279,16 +279,19 @@ func pushEntryFile(ctx context.Context, client *api.Client, resolver *schemaReso
 
 // writeBackEntry 用**服务端最新形态**回写本地条目文件（push 成功之后）。
 //
-// 为什么必须重新 GET，而不是直接用 POST/PUT 的响应 —— 这是真实联调踩到的坑：
+// 为什么必须重新 GET，而不是直接用 POST/PUT 的响应 —— 这是真实联调踩到的坑
+// （行号为 2026-12 的 admin 代码）：
 //
-//	admin/internal/service/entry.go 的 Create/Update 都是 `entry.Values = values`，
-//	而 parseAndValidateValues 只设 FieldID、**不设 Field 关联**；
-//	model.EntryResponse.ToResponse() 是 `if v.Field != nil` 才收值
-//	→ POST/PUT 响应里的 values 是空 map（json:"values,omitempty" 直接省略）。
+//	admin/internal/service/entry.go:116（Create）/ :291（Update）都是
+//	`entry.Values = values`，而 parseAndValidateValues（:717-721）只设 FieldID、
+//	**不设 Field 关联**；admin/internal/model/entry_dto.go:161 的
+//	`if v.Field != nil` 于是全部跳过 → POST/PUT 响应里的 values 是空 map
+//	（`json:"values,omitempty"` 直接省略）。
 //
 // 拿这个响应去 EncodeEntry，`fields:` 整段（含正文）会被写空 —— 本地文件立刻失真，
-// 而服务端其实是好的。GET 走 GetByIDWithValues（Preload("Field")），才是与 `pull`
-// **同源**的形态；因此回写后的文件与「pull 该条目」逐字节一致。
+// 而服务端其实是好的。只有 GET 带 values（Preload("Field")，repository/entry.go:395
+// 的 GetValuesByEntry 路径），才是与 `pull` **同源**的形态；因此回写后的文件与
+// 「pull 该条目」逐字节一致（cmd/sync_test.go::TestPushWriteBackKeepsFieldsSection 断言）。
 func writeBackEntry(ctx context.Context, client *api.Client, path, entryID string, schema *api.Schema) (int, error) {
 	fresh, err := client.Entries.Get(ctx, entryID, nil)
 	if err != nil {
