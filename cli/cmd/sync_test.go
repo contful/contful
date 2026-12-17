@@ -1,0 +1,818 @@
+// Copyright © 2026-present reepu.com
+// SPDX-License-Identifier: Apache-2.0
+
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/contful/contful/pkg/api"
+)
+
+// TestSchemaExportImportRoundTrip schema export → import：无差异时不产生任何写请求。
+func TestSchemaExportImportRoundTrip(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	outDir := filepath.Join(t.TempDir(), "schema")
+
+	code, out, errOut := runCLI(t, srv, cfg, "schema", "export", "-o", outDir, "--json")
+	if code != 0 {
+		t.Fatalf("schema export 应成功：%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "article.yaml") {
+		t.Fatalf("export 输出应列出文件：%s", out)
+	}
+
+	exported, err := os.ReadFile(filepath.Join(outDir, "article.yaml"))
+	if err != nil {
+		t.Fatalf("读导出文件：%v", err)
+	}
+	for _, want := range []string{
+		"slug: article", "name: 文章", "kind: collection",
+		"field_type: media", "field_type: relation", "asset_types:",
+	} {
+		if !strings.Contains(string(exported), want) {
+			t.Fatalf("导出文件缺少 %q：\n%s", want, exported)
+		}
+	}
+
+	// 原样导入：全部 noop，一个写请求都不能有
+	code, out, errOut = runCLI(t, srv, cfg, "schema", "import", outDir, "--json")
+	if code != 0 {
+		t.Fatalf("schema import 应成功：%d stderr=%s", code, errOut)
+	}
+	var result schemaImportResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("import 输出不是 JSON：%v\n%s", err, out)
+	}
+	if result.Created != 0 || result.Updated != 0 || result.Deleted != 0 {
+		t.Fatalf("无差异时不应有变更：%+v", result)
+	}
+	if result.Unchanged == 0 {
+		t.Fatalf("应记录 unchanged 项：%+v", result)
+	}
+	if posts := f.requestsOfExact("POST", "/admin/api/v1/content/schemas"); len(posts) != 0 {
+		t.Fatalf("无差异时不应 POST：%d 次", len(posts))
+	}
+	if puts := f.requestsOf("PUT", "/admin/api/v1/content/schemas"); len(puts) != 0 {
+		t.Fatalf("无差异时不应 PUT：%d 次", len(puts))
+	}
+
+	// 改一个字段的 label → 只发字段级 PUT，且只带改动项
+	modified := strings.Replace(string(exported), "label: 标题", "label: 新标题", 1)
+	if modified == string(exported) {
+		t.Fatal("测试用替换没命中，导出内容变了？")
+	}
+	articlePath := filepath.Join(outDir, "article.yaml")
+	if err := os.WriteFile(articlePath, []byte(modified), 0o644); err != nil {
+		t.Fatalf("写回文件：%v", err)
+	}
+	code, out, errOut = runCLI(t, srv, cfg, "schema", "import", outDir, "--json")
+	if code != 0 {
+		t.Fatalf("schema import（有差异）应成功：%d stderr=%s", code, errOut)
+	}
+	puts := f.requestsOf("PUT", "/admin/api/v1/content/schemas/schema-article/fields/field-1")
+	if len(puts) != 1 {
+		t.Fatalf("应发出 1 次字段 PUT，实际 %d 次", len(puts))
+	}
+	if len(puts[0].Body) != 1 || puts[0].Body["label"] != "新标题" {
+		t.Fatalf("字段 patch 应只含 label：%v", puts[0].Body)
+	}
+	if got := f.schemaOf("schema-article"); got.Fields[0].Label != "新标题" {
+		t.Fatalf("服务端 label 未更新：%s", got.Fields[0].Label)
+	}
+}
+
+// TestSchemaImportCreateAndPrune 新建模型（POST schema + POST fields）与 --prune 删字段。
+func TestSchemaImportCreateAndPrune(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+
+	// 新建一个模型
+	newSchema := `name: 单页
+slug: page
+kind: single
+versioning_enabled: false
+is_active: true
+sort_order: 5
+fields:
+  - name: header
+    label: 页头
+    field_type: text
+    sort_order: 1
+`
+	dir := t.TempDir()
+	path := mustWriteFile(t, dir, "page.yaml", newSchema)
+
+	code, out, errOut := runCLI(t, srv, cfg, "schema", "import", path, "--json")
+	if code != 0 {
+		t.Fatalf("schema import（新建）应成功：%d stderr=%s", code, errOut)
+	}
+	var result schemaImportResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("输出不是 JSON：%v", err)
+	}
+	if result.Created != 2 { // 1 个模型 + 1 个字段
+		t.Fatalf("应新建 1 模型 + 1 字段，实际 %d", result.Created)
+	}
+	if posts := f.requestsOfExact("POST", "/admin/api/v1/content/schemas"); len(posts) != 1 {
+		t.Fatalf("应发出 1 次模型 POST，实际 %d", len(posts))
+	}
+
+	// --dry-run 不写入
+	drySchema := strings.Replace(newSchema, "slug: page", "slug: page2", 1)
+	dryPath := mustWriteFile(t, dir, "page2.yaml", drySchema)
+	before := f.totalRequests()
+	code, out, errOut = runCLI(t, srv, cfg, "schema", "import", dryPath, "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("--dry-run 应成功：%d stderr=%s", code, errOut)
+	}
+	if f.totalRequests() <= before {
+		t.Fatalf("--dry-run 仍然要读（列表 / 详情）才能算差异")
+	}
+	if posts := f.requestsOfExact("POST", "/admin/api/v1/content/schemas"); len(posts) != 1 {
+		t.Fatalf("--dry-run 不应再发 POST，实际 %d 次", len(posts))
+	}
+	if !strings.Contains(out, "create") {
+		t.Fatalf("--dry-run 应打印将发生的变更：%s", out)
+	}
+
+	// --prune：文件里没有的字段会被删掉（不带 --prune 则保留）
+	pruneFile := `name: 文章
+slug: article
+kind: collection
+versioning_enabled: true
+is_active: true
+sort_order: 1
+fields:
+  - name: title
+    label: 标题
+    field_type: text
+    sort_order: 1
+`
+	fullDir := t.TempDir()
+	prunePath := mustWriteFile(t, fullDir, "article.yaml", pruneFile)
+
+	code, out, errOut = runCLI(t, srv, cfg, "schema", "import", prunePath, "--json")
+	if code != 0 {
+		t.Fatalf("import（不 prune）应成功：%d stderr=%s", code, errOut)
+	}
+	if dels := f.requestsOf("DELETE", "/admin/api/v1/content/schemas/schema-article/fields/"); len(dels) != 0 {
+		t.Fatalf("不带 --prune 不应删字段，实际 %d 次", len(dels))
+	}
+	if !strings.Contains(out, `"action": "keep"`) {
+		t.Fatalf("应报告被保留的远端字段：%s", out)
+	}
+
+	code, out, errOut = runCLI(t, srv, cfg, "schema", "import", prunePath, "--prune", "--json")
+	if code != 0 {
+		t.Fatalf("import（prune）应成功：%d stderr=%s", code, errOut)
+	}
+	dels := f.requestsOf("DELETE", "/admin/api/v1/content/schemas/schema-article/fields/")
+	if len(dels) != 4 { // 原来 5 个字段，文件里只留 title
+		t.Fatalf("--prune 应删掉 4 个多余字段，实际 %d 次", len(dels))
+	}
+	if got := f.schemaOf("schema-article"); len(got.Fields) != 1 || got.Fields[0].Name != "title" {
+		t.Fatalf("prune 后应只剩 title：%+v", got.Fields)
+	}
+}
+
+// TestSchemaExportSplitRoundTrip --split 形态：schema.yaml + fields/*.yaml 也能原样导入。
+func TestSchemaExportSplitRoundTrip(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	outDir := filepath.Join(t.TempDir(), "schema")
+
+	code, _, errOut := runCLI(t, srv, cfg, "schema", "export", "-o", outDir, "--split")
+	if code != 0 {
+		t.Fatalf("schema export --split 应成功：%d stderr=%s", code, errOut)
+	}
+	for _, want := range []string{
+		filepath.Join(outDir, "article", "schema.yaml"),
+		filepath.Join(outDir, "article", "fields", "title.yaml"),
+		filepath.Join(outDir, "article", "fields", "cover.yaml"),
+	} {
+		if _, err := os.Stat(want); err != nil {
+			t.Fatalf("split 导出缺少 %s：%v", want, err)
+		}
+	}
+
+	code, out, errOut := runCLI(t, srv, cfg, "schema", "import", outDir, "--json")
+	if code != 0 {
+		t.Fatalf("split 形态 import 应成功：%d stderr=%s", code, errOut)
+	}
+	if puts := f.requestsOf("PUT", "/admin/api/v1/content/schemas"); len(puts) != 0 {
+		t.Fatalf("split 往返不应产生写请求，实际 %d 次", len(puts))
+	}
+	if posts := f.requestsOfExact("POST", "/admin/api/v1/content/schemas"); len(posts) != 0 {
+		t.Fatalf("split 往返不应新建模型，实际 %d 次", len(posts))
+	}
+	_ = out
+}
+
+// TestPullPushRoundTrip pull → 改 frontmatter → push → 幂等（无变更不发 PUT）。
+func TestPullPushRoundTrip(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+
+	// ── pull ──
+	code, out, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", dir, "--json")
+	if code != 0 {
+		t.Fatalf("pull 应成功：%d stderr=%s", code, errOut)
+	}
+	entryPath := filepath.Join(dir, "entry", "article", "entry-1.md")
+	raw, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("pull 应写出 %s：%v\n%s", entryPath, err, out)
+	}
+	content := string(raw)
+
+	// 文件形态检查（PRD §8.4）
+	for _, want := range []string{
+		"contful:", "id: entry-1", "schema: article", "locale: zh-CN", "status: draft", "version: 1",
+		"seo:", "title: 原标题", "sort_weight: 0", "fields:",
+		"- asset-1", "schema_id: author", "entry_id: entry-9",
+	} {
+		if !strings.Contains(content, want) {
+			t.Fatalf("条目文件缺少 %q：\n%s", want, content)
+		}
+	}
+	// password 不导出明文，只写占位符
+	if strings.Contains(content, "s3cret") {
+		t.Fatalf("password 明文不应被导出：\n%s", content)
+	}
+	if !strings.Contains(content, "secret:") {
+		t.Fatalf("password 字段应写占位符：\n%s", content)
+	}
+
+	// 同步配置
+	syncRaw, err := os.ReadFile(filepath.Join(dir, ".contful.yaml"))
+	if err != nil {
+		t.Fatalf("pull 应写出 .contful.yaml：%v", err)
+	}
+	if !strings.Contains(string(syncRaw), "slug: article") || !strings.Contains(string(syncRaw), "site_id: site-1") {
+		t.Fatalf(".contful.yaml 内容不符：\n%s", syncRaw)
+	}
+
+	// ── push（无改动）→ 一个写请求都不能有 ──
+	code, out, errOut = runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("push（无改动）应成功：%d stderr=%s", code, errOut)
+	}
+	var pushed pushResult
+	if err := json.Unmarshal([]byte(out), &pushed); err != nil {
+		t.Fatalf("push 输出不是 JSON：%v\n%s", err, out)
+	}
+	if pushed.Unchanged != 1 || pushed.Updated != 0 || pushed.Created != 0 || pushed.Failed != 0 {
+		t.Fatalf("无改动时应全部 unchanged：%+v", pushed)
+	}
+	if puts := f.requestsOf("PUT", "/admin/api/v1/content/entries/"); len(puts) != 0 {
+		t.Fatalf("无改动不应发 PUT，实际 %d 次", len(puts))
+	}
+	if posts := f.requestsOf("POST", "/admin/api/v1/content/entries"); len(posts) != 0 {
+		t.Fatalf("无改动不应发 POST，实际 %d 次", len(posts))
+	}
+
+	// ── 改 frontmatter 里的一个字段 → push → 恰好 1 次 PUT，且 values 是合并结果 ──
+	edited := strings.Replace(content, "\n  title: 标题\n", "\n  title: 改后的标题\n", 1)
+	if edited == content {
+		t.Fatalf("测试用替换没命中：\n%s", content)
+	}
+	if err := os.WriteFile(entryPath, []byte(edited), 0o644); err != nil {
+		t.Fatalf("写回条目文件：%v", err)
+	}
+
+	code, out, errOut = runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("push（有改动）应成功：%d stderr=%s", code, errOut)
+	}
+	puts := f.requestsOf("PUT", "/admin/api/v1/content/entries/entry-1")
+	if len(puts) != 1 {
+		t.Fatalf("应发出 1 次 PUT，实际 %d 次", len(puts))
+	}
+	values := puts[0].Body["values"].(map[string]any)
+	if values["title"] != "改后的标题" {
+		t.Fatalf("title 未更新：%v", values["title"])
+	}
+	if values["body"] != "正文\n第二行\n" {
+		t.Fatalf("文件里没写的字段值应保持服务端原样：%v", values["body"])
+	}
+	if cover, ok := values["cover"].(map[string]any); !ok || cover["asset_ids"] == nil {
+		t.Fatalf("media 值应保持：%v", values["cover"])
+	}
+	// password 占位符绝不覆盖服务端值
+	if values["secret"] != "s3cret" {
+		t.Fatalf("password 占位符覆盖了服务端值：%v", values["secret"])
+	}
+	if got := f.entryOf("entry-1"); got.Values["secret"] != "s3cret" {
+		t.Fatalf("服务端 password 被改写了：%v", got.Values["secret"])
+	}
+
+	// ── 再 push 一次 → 幂等（version 已回写，无新 PUT）──
+	putsBefore := len(f.requestsOf("PUT", "/admin/api/v1/content/entries/entry-1"))
+	code, out, errOut = runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("第二次 push 应成功：%d stderr=%s", code, errOut)
+	}
+	if putsAfter := len(f.requestsOf("PUT", "/admin/api/v1/content/entries/entry-1")); putsAfter != putsBefore {
+		t.Fatalf("第二次 push 不应再发 PUT（幂等），%d → %d", putsBefore, putsAfter)
+	}
+	rewritten, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("读回条目文件：%v", err)
+	}
+	if !strings.Contains(string(rewritten), "version: 2") {
+		t.Fatalf("push 后应回写新 version：\n%s", rewritten)
+	}
+}
+
+// TestPushDryRunAndConflict push 的 --dry-run 与 version 冲突（--force 才覆盖）。
+func TestPushDryRunAndConflict(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", dir); code != 0 {
+		t.Fatalf("pull 应成功：%d %s", code, errOut)
+	}
+	entryPath := filepath.Join(dir, "entry", "article", "entry-1.md")
+	raw, _ := os.ReadFile(entryPath)
+	edited := strings.Replace(string(raw), "\n  title: 标题\n", "\n  title: 新标题\n", 1)
+	if err := os.WriteFile(entryPath, []byte(edited), 0o644); err != nil {
+		t.Fatalf("写回条目文件：%v", err)
+	}
+
+	// --dry-run：报 update 但不发 PUT
+	code, out, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--dry-run", "--json")
+	if code != 0 {
+		t.Fatalf("push --dry-run 应成功：%d %s", code, errOut)
+	}
+	if puts := f.requestsOf("PUT", "/admin/api/v1/content/entries/"); len(puts) != 0 {
+		t.Fatalf("--dry-run 不应发 PUT，实际 %d 次", len(puts))
+	}
+	if !strings.Contains(out, `"action": "update"`) {
+		t.Fatalf("--dry-run 应报告 update：%s", out)
+	}
+
+	// 远端被改（version 变大）→ 文件里的 version 落后 → 拒绝
+	f.mu.Lock()
+	f.entries["entry-1"].Version = 9
+	f.mu.Unlock()
+
+	code, out, errOut = runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code == 0 {
+		t.Fatalf("version 冲突应失败（非 0 退出码）")
+	}
+	if !strings.Contains(out, `"action": "error"`) && !strings.Contains(errOut, "version") {
+		t.Fatalf("应报告 version 冲突：out=%s err=%s", out, errOut)
+	}
+	if !strings.Contains(errOut, "先 `contful pull`") {
+		t.Fatalf("冲突提示应引导先 pull：%s", errOut)
+	}
+
+	// --force 覆盖
+	code, _, errOut = runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--force", "--json")
+	if code != 0 {
+		t.Fatalf("--force 应成功：%d %s", code, errOut)
+	}
+	if got := f.entryOf("entry-1"); got.Values["title"] != "新标题" {
+		t.Fatalf("--force 后应覆盖：%v", got.Values["title"])
+	}
+}
+
+// TestPushCreatesNewEntry 文件里没有 contful.id → 新建，并把新 id 回写进文件。
+func TestPushCreatesNewEntry(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := t.TempDir()
+
+	newEntry := `---
+contful:
+  schema: article
+  locale: zh-CN
+  status: draft
+seo:
+  title: 新文章
+sort_weight: 2
+fields:
+  title: 新文章
+  cover:
+    - asset-1
+---
+
+正文内容
+`
+	path := mustWriteFile(t, dir, "new-entry.md", newEntry)
+
+	code, out, errOut := runCLI(t, srv, cfg, "push", path, "--json")
+	if code != 0 {
+		t.Fatalf("push（新建）应成功：%d stderr=%s", code, errOut)
+	}
+	posts := f.requestsOf("POST", "/admin/api/v1/content/entries")
+	if len(posts) != 1 {
+		t.Fatalf("应发出 1 次 POST，实际 %d 次", len(posts))
+	}
+	body := posts[0].Body
+	if body["schema_id"] != "schema-article" {
+		t.Fatalf("schema slug 应解析成 id：%v", body["schema_id"])
+	}
+	values := body["values"].(map[string]any)
+	if values["title"] != "新文章" {
+		t.Fatalf("title 不符：%v", values["title"])
+	}
+	if values["body"] != "正文内容\n" {
+		t.Fatalf("正文应写进 body 字段：%#v", values["body"])
+	}
+	if cover, ok := values["cover"].(map[string]any); !ok || cover["asset_ids"] == nil {
+		t.Fatalf("media 裸数组应被包装：%v", values["cover"])
+	}
+
+	// 新 id 必须回写（否则下次 push 会重复创建）
+	rewritten, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读回文件：%v", err)
+	}
+	if !strings.Contains(string(rewritten), "id: entry-2") {
+		t.Fatalf("新建后应把 id 回写进文件：\n%s", rewritten)
+	}
+	if !strings.Contains(out, "entry-2") {
+		t.Fatalf("输出应包含新 id：%s", out)
+	}
+
+	// 再 push 一次 → 不再新建
+	code, _, errOut = runCLI(t, srv, cfg, "push", path, "--json")
+	if code != 0 {
+		t.Fatalf("第二次 push 应成功：%d %s", code, errOut)
+	}
+	if posts := f.requestsOf("POST", "/admin/api/v1/content/entries"); len(posts) != 1 {
+		t.Fatalf("第二次 push 不应再新建，实际 POST %d 次", len(posts))
+	}
+}
+
+// TestPullLocaleFilter pull 的 --locale 过滤与 <schema> 参数形式。
+func TestPullLocaleFilter(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+
+	code, out, errOut := runCLI(t, srv, cfg, "pull", "article", "--locale", "zh-CN", "-o", dir, "--json")
+	if code != 0 {
+		t.Fatalf("pull <schema> 应成功：%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "entries") {
+		t.Fatalf("pull 输出应含统计：%s", out)
+	}
+	lists := f.requestsOf("GET", "/admin/api/v1/content/entries")
+	if len(lists) == 0 || !strings.Contains(lists[0].Query, "locale=zh-CN") {
+		t.Fatalf("--locale 应作为查询参数发出：%+v", lists)
+	}
+	if !strings.Contains(lists[0].Query, "schema_id=schema-article") {
+		t.Fatalf("应按 schema_id 过滤：%q", lists[0].Query)
+	}
+}
+
+// TestSchemaReexportIsByteIdentical 导出 → 导入 → 再导出，**字节完全一致**（git diff 必须为空）。
+//
+// 这是 §15.1 E4 对 yamlfs 的硬要求：文件里不带服务端字段（created_time 等）、
+// map 键序稳定、config/validation 原样透传不丢精度。任何一处漂移都会在
+// `git diff` 里表现为噪声，进而破坏「import 是 schema 唯一写入路径」的工作流。
+func TestSchemaReexportIsByteIdentical(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dirA := filepath.Join(t.TempDir(), "schema-a")
+	dirB := filepath.Join(t.TempDir(), "schema-b")
+
+	if code, _, errOut := runCLI(t, srv, cfg, "schema", "export", "-o", dirA); code != 0 {
+		t.Fatalf("第一次 export 应成功：%d %s", code, errOut)
+	}
+	first, err := os.ReadFile(filepath.Join(dirA, "article.yaml"))
+	if err != nil {
+		t.Fatalf("读第一次导出：%v", err)
+	}
+
+	// 未做任何修改 → 第二次导出的字节必须与第一次完全相同
+	if code, _, errOut := runCLI(t, srv, cfg, "schema", "export", "-o", dirB); code != 0 {
+		t.Fatalf("第二次 export 应成功：%d %s", code, errOut)
+	}
+	second, err := os.ReadFile(filepath.Join(dirB, "article.yaml"))
+	if err != nil {
+		t.Fatalf("读第二次导出：%v", err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("两次导出字节不一致：\n--- 第一次 ---\n%s\n--- 第二次 ---\n%s", first, second)
+	}
+
+	// 改 label → import 写回服务端 → 再导出：字节应与「改后的文件」完全一致
+	modified := strings.Replace(string(first), "label: 标题", "label: 新标题", 1)
+	if modified == string(first) {
+		t.Fatal("测试用替换没命中，导出内容变了？")
+	}
+	articlePath := filepath.Join(dirA, "article.yaml")
+	if err := os.WriteFile(articlePath, []byte(modified), 0o644); err != nil {
+		t.Fatalf("写回文件：%v", err)
+	}
+	if code, _, errOut := runCLI(t, srv, cfg, "schema", "import", articlePath); code != 0 {
+		t.Fatalf("import 应成功：%d %s", code, errOut)
+	}
+
+	dirC := filepath.Join(t.TempDir(), "schema-c")
+	if code, _, errOut := runCLI(t, srv, cfg, "schema", "export", "-o", dirC); code != 0 {
+		t.Fatalf("import 后 export 应成功：%d %s", code, errOut)
+	}
+	third, err := os.ReadFile(filepath.Join(dirC, "article.yaml"))
+	if err != nil {
+		t.Fatalf("读第三次导出：%v", err)
+	}
+	if string(third) != modified {
+		t.Fatalf("import → 再导出后字节漂移：\n--- 期望（改后的文件）---\n%s\n--- 实际 ---\n%s", modified, third)
+	}
+}
+
+// TestPullEmptyValuesIsStable 边界：values 为空的条目不该被写成空文件，
+// 且 pull → push 仍然幂等（无变更不发 PUT）。
+func TestPullEmptyValuesIsStable(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+
+	// 灌一个 values 为空的条目（例如 schema 字段全被删掉 / 新建后从未填过值）
+	f.mu.Lock()
+	f.entries["entry-empty"] = &api.Entry{
+		ID:          "entry-empty",
+		SchemaID:    "schema-article",
+		SiteID:      f.siteID,
+		Locale:      "zh-CN",
+		Status:      "draft",
+		Version:     1,
+		CreatedTime: "2026-01-01T00:00:00Z",
+		UpdatedTime: "2026-01-01T00:00:00Z",
+	}
+	f.mu.Unlock()
+
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", dir); code != 0 {
+		t.Fatalf("pull 应成功：%d %s", code, errOut)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "entry", "article", "entry-empty.md"))
+	if err != nil {
+		t.Fatalf("空 values 的条目也应被导出成文件：%v", err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		t.Fatal("导出文件不该是空文件")
+	}
+	// 文件必须仍是合法 frontmatter（能被重新解析 + 拿到 id）
+	for _, want := range []string{"contful:", "id: entry-empty", "schema: article", "status: draft"} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("空 values 的文件缺少 %q：\n%s", want, raw)
+		}
+	}
+
+	// push 回去：没有差异 → 不发 PUT
+	before := len(f.requestsOf("PUT", "/admin/api/v1/content/entries/"))
+	code, out, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("push 应成功：%d %s", code, errOut)
+	}
+	if after := len(f.requestsOf("PUT", "/admin/api/v1/content/entries/")); after != before {
+		t.Fatalf("空 values 的条目不该产生 PUT：%d → %d", before, after)
+	}
+	if !strings.Contains(out, `"unchanged": 2`) {
+		t.Fatalf("两个条目都应是 unchanged：%s", out)
+	}
+}
+
+// TestSchemaImportSiteConflict import 前的站点冲突本地拦截（import 走 rawapi，不走 pkg/api 的检查）。
+func TestSchemaImportSiteConflict(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+
+	newSchema := "name: 单页\nslug: page\nkind: single\nfields:\n  - name: header\n    label: 页头\n    field_type: text\n"
+	path := mustWriteFile(t, t.TempDir(), "page.yaml", newSchema)
+
+	code, _, errOut := runCLI(t, srv, cfg, "schema", "import", path, "--site", "site-2")
+	if code != 1 {
+		t.Fatalf("站点冲突应退出码 1，实际 %d（stderr=%s）", code, errOut)
+	}
+	if !strings.Contains(errOut, "site mismatch") {
+		t.Fatalf("冲突文案不符：%s", errOut)
+	}
+	// 一次写请求都不能发出去
+	if posts := f.requestsOfExact("POST", "/admin/api/v1/content/schemas"); len(posts) != 0 {
+		t.Fatalf("站点冲突时不应发 POST，实际 %d 次", len(posts))
+	}
+	if puts := f.requestsOf("PUT", "/admin/api/v1/content/schemas"); len(puts) != 0 {
+		t.Fatalf("站点冲突时不应发 PUT，实际 %d 次", len(puts))
+	}
+}
+
+// TestSchemaImportClearDiffConverges import 必须**收敛**：同一个文件重复 import，
+// 第二次不能产生任何写请求（PRD §8.5 的"仅当字段差异存在时"）。
+//
+// 边界场景：文件里**删掉**了服务端已有的 draft_autosave_interval / field.config。
+//
+// 两类清空的能力不同，断言也分开：
+//   - `config/validation/display`（*JSONB）→ 发 `{}` 能真清空，且再导出不再有差异；
+//   - `draft_autosave_interval`（*int）→ 服务端 null 与"缺省"不可区分（service 里
+//     `if req.X != nil`），清不掉 → **不能进 patch**，否则每次 import 都空转一次 PUT。
+//
+// 无论哪种，**重复 import 都不该反复写**（PRD §8.5「仅当字段差异存在时」）。
+func TestSchemaImportClearDiffConverges(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+
+	interval := 30
+	f.mu.Lock()
+	f.schemas["schema-article"].DraftAutosaveInterval = &interval
+	f.schemas["schema-article"].Fields[2].Config = map[string]any{
+		"media": map[string]any{"multiple": true},
+	}
+	f.mu.Unlock()
+
+	// 文件里刻意不带 draft_autosave_interval，也不带 cover 的 config（= 用户清空）
+	doc := `name: 文章
+slug: article
+kind: collection
+versioning_enabled: true
+is_active: true
+sort_order: 1
+fields:
+  - name: title
+    label: 标题
+    field_type: text
+    sort_order: 1
+  - name: cover
+    label: 封面
+    field_type: media
+    sort_order: 3
+`
+	path := mustWriteFile(t, t.TempDir(), "article.yaml", doc)
+
+	if code, _, errOut := runCLI(t, srv, cfg, "schema", "import", path, "--json"); code != 0 {
+		t.Fatalf("第一次 import 应成功：%d %s", code, errOut)
+	}
+	putsAfterFirst := len(f.requestsOf("PUT", "/admin/api/v1/content/schemas"))
+
+	// config（*JSONB）必须真的被清空：发的是 {} 而不是 null
+	if got := f.schemaOf("schema-article"); len(got.Fields[2].Config) != 0 {
+		t.Fatalf("cover 的 config 应被清空（`{}` 而非 null），实际：%v", got.Fields[2].Config)
+	}
+	// draft_autosave_interval（*int）服务端清不掉 —— 不许再用 null 空转
+	if got := f.schemaOf("schema-article"); got.DraftAutosaveInterval == nil || *got.DraftAutosaveInterval != 30 {
+		t.Fatalf("draft_autosave_interval 服务端清不掉，应保持 30：%v", got.DraftAutosaveInterval)
+	}
+	if puts := f.requestsOfExact("PUT", "/admin/api/v1/content/schemas/schema-article"); len(puts) != 1 {
+		t.Fatalf("第一次 import 应只发 1 次 schema PUT（字段级另算），实际 %d 次", len(puts))
+	}
+
+	if code, _, errOut := runCLI(t, srv, cfg, "schema", "import", path, "--json"); code != 0 {
+		t.Fatalf("第二次 import 应成功：%d %s", code, errOut)
+	}
+	putsAfterSecond := len(f.requestsOf("PUT", "/admin/api/v1/content/schemas"))
+	if putsAfterSecond != putsAfterFirst {
+		t.Fatalf("重复 import 不收敛：又发了 %d 次 PUT（服务端清不掉 null，差异永远存在）",
+			putsAfterSecond-putsAfterFirst)
+	}
+}
+
+// TestPushExplicitNullClearsAndConverges push 文件里写显式 null 时：
+// ① 必须真的清空（服务端 `cleared := value == nil` → 不落 entry_values 行）；
+// ② 再 push 一次必须零 PUT（收敛）。
+//
+// 服务端清空后远端响应里**不再有这个 key**，而文件里是 `cover: null` —— 二者形态不同，
+// 靠「push 成功后把远端形态回写进文件」这一步收敛（否则会每次 push 都发同一个 PUT）。
+func TestPushExplicitNullClearsAndConverges(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", dir); code != 0 {
+		t.Fatalf("pull 应成功：%d %s", code, errOut)
+	}
+	entryPath := filepath.Join(dir, "entry", "article", "entry-1.md")
+	raw, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("读条目文件：%v", err)
+	}
+	// 把 cover 整段替换成显式 null（用户手写「清空这个字段」）
+	edited := replaceCoverWithNull(t, string(raw))
+	if err := os.WriteFile(entryPath, []byte(edited), 0o644); err != nil {
+		t.Fatalf("写回条目文件：%v", err)
+	}
+
+	code, _, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("push（显式 null）应成功：%d stderr=%s", code, errOut)
+	}
+	puts := f.requestsOf("PUT", "/admin/api/v1/content/entries/entry-1")
+	if len(puts) != 1 {
+		t.Fatalf("应发出 1 次 PUT，实际 %d 次", len(puts))
+	}
+	if got := f.entryOf("entry-1"); got.Values["cover"] != nil {
+		t.Fatalf("显式 null 应清空 cover：%v", got.Values["cover"])
+	}
+	if got := f.entryOf("entry-1"); got.Values["title"] != "标题" {
+		t.Fatalf("未提及的字段应保留：%v", got.Values["title"])
+	}
+
+	// 收敛：再 push 一次不能有新的 PUT
+	code, out, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("第二次 push 应成功：%d stderr=%s", code, errOut)
+	}
+	if again := f.requestsOf("PUT", "/admin/api/v1/content/entries/entry-1"); len(again) != 1 {
+		t.Fatalf("显式 null 清空后不收敛：又发了 %d 次 PUT\n%s", len(again)-1, out)
+	}
+}
+
+// replaceCoverWithNull 把条目文件里 cover 的 media 列表替换成 `cover: null`。
+func replaceCoverWithNull(t *testing.T, content string) string {
+	t.Helper()
+	lines := strings.Split(content, "\n")
+	out := make([]string, 0, len(lines))
+	skip := false
+	replaced := false
+	for _, line := range lines {
+		if skip {
+			// 列表项（缩进更深）连同一起丢掉
+			if strings.HasPrefix(line, "      - ") || strings.HasPrefix(line, "    - ") {
+				continue
+			}
+			skip = false
+		}
+		if strings.TrimSpace(line) == "cover:" {
+			out = append(out, "  cover: null")
+			skip = true
+			replaced = true
+			continue
+		}
+		out = append(out, line)
+	}
+	if !replaced {
+		t.Fatalf("测试用替换没命中（文件里没有 cover 列表）：\n%s", content)
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestPullPushSurvivesBodyFieldRemoved 端到端：模型删掉 body 字段后，存量条目
+// （values 里还有 body）必须仍能 pull → push 往返，且 `push --all` 不失败。
+//
+// 回归 BUG-1：原来 pull 会把孤儿 body 写进 Markdown 正文区，push 时 ToValues
+// 以「schema has no body field」拒绝 → 该模型下所有带 body 值的条目整批失败。
+func TestPullPushSurvivesBodyFieldRemoved(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	dir := filepath.Join(t.TempDir(), "content")
+
+	// 模拟「模型删掉了 body 字段、条目的 values 没被清洗」
+	f.mu.Lock()
+	fields := f.schemas["schema-article"].Fields[:0:0]
+	for _, field := range f.schemas["schema-article"].Fields {
+		if field.Name != "body" {
+			fields = append(fields, field)
+		}
+	}
+	f.schemas["schema-article"].Fields = fields
+	f.mu.Unlock()
+
+	if code, _, errOut := runCLI(t, srv, cfg, "pull", "--all", "-o", dir); code != 0 {
+		t.Fatalf("pull 应成功：%d %s", code, errOut)
+	}
+	entryPath := filepath.Join(dir, "entry", "article", "entry-1.md")
+	raw, err := os.ReadFile(entryPath)
+	if err != nil {
+		t.Fatalf("读条目文件：%v", err)
+	}
+	// 孤儿 body 必须留在 fields 里（不能搬到正文区 —— 否则 push 会拒绝）
+	if !strings.Contains(string(raw), "body:") {
+		t.Fatalf("孤儿 body 值应保留在 fields 里：\n%s", raw)
+	}
+
+	code, out, errOut := runCLI(t, srv, cfg, "push", "--all", "-d", dir, "--json")
+	if code != 0 {
+		t.Fatalf("push --all 不应失败：%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, `"failed": 0`) {
+		t.Fatalf("不应有失败文件：%s", out)
+	}
+	if puts := f.requestsOf("PUT", "/admin/api/v1/content/entries/"); len(puts) != 0 {
+		t.Fatalf("无变更不应发 PUT：%d 次", len(puts))
+	}
+}
