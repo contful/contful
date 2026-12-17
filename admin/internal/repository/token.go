@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"net"
 	"strings"
 	"time"
 
@@ -142,6 +143,24 @@ func (r *APITokenRepository) UpdateLastUsed(ctx context.Context, id uuid.UUID) e
 		Model(&model.APIToken{}).
 		Where("id = ?", id).
 		Update("last_used_time", &now).Error
+}
+
+// UpdateLastUsedWithIP 更新最后使用时间与来源 IP（v1.9，admin Token 通道）。
+//
+// last_used_ip 列是 inet 类型：v1.8.0 从未写过它（恒 NULL）。传入的 ip 不是合法 IP
+// 时**跳过该列**（只写 last_used_time）—— 避免 Postgres 的类型转换错误把
+// 一次正常的鉴权变成写库失败。
+func (r *APITokenRepository) UpdateLastUsedWithIP(ctx context.Context, id uuid.UUID, at time.Time, ip string) error {
+	updates := map[string]interface{}{
+		"last_used_time": at,
+	}
+	if ip != "" && net.ParseIP(ip) != nil {
+		updates["last_used_ip"] = ip
+	}
+	return r.db.WithContext(ctx).
+		Model(&model.APIToken{}).
+		Where("id = ?", id).
+		Updates(updates).Error
 }
 
 // CountBySite 统计站点的 Token 数量

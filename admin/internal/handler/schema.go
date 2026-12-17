@@ -59,8 +59,8 @@ func (h *SchemaHandler) Create(c *gin.Context) {
 	// 获取站点 ID（从上下文中）
 	siteID := middleware.GetSiteID(c)
 
-	// 获取用户 ID
-	userID, _ := middleware.GetUserID(c)
+	// 获取责任人 ID（v1.9：JWT→claims.UserID；Token→token.created_by，可 nil）
+	userID := middleware.GetActorUserID(c)
 
 	resp, err := h.csService.Create(c.Request.Context(), siteID, userID, &req)
 	if err != nil {
