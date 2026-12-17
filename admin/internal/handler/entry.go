@@ -15,6 +15,7 @@ import (
 	"github.com/contful/contful/admin/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 )
 
 // EntryHandler 条目处理器
@@ -23,24 +24,47 @@ type EntryHandler struct {
 	configService *service.ConfigService
 	rbacService   *service.RBACService  // R4：PUT 时的 entry:publish 判定
 	auditService  *service.AuditService // R3：内容域审计
+	cacheService  *service.CacheService // R5：内容变更后失效 OpenAPI 内容缓存（允许 nil）
 }
 
 // NewEntryHandler 新建处理器
 //
 // rbacService 用于判断调用方是否具备 entry:publish（决定 PUT 能否跨越 published 边界）；
-// auditService 用于写内容域审计日志。两者都允许为 nil（未注入时 rbac 走 fail-closed，
-// audit 跳过写入），见 canPublish 与各审计调用点的 nil 判断。
+// auditService 用于写内容域审计日志；cacheService 用于内容变更后失效 OpenAPI 缓存。
+// 三者都允许为 nil（未注入时 rbac 走 fail-closed、audit 跳过写入、缓存失效跳过），
+// 见 canPublish / invalidateOpenAPICache 与各审计调用点的 nil 判断。
 func NewEntryHandler(
 	entryService *service.EntryService,
 	configService *service.ConfigService,
 	rbacService *service.RBACService,
 	auditService *service.AuditService,
+	cacheService *service.CacheService,
 ) *EntryHandler {
 	return &EntryHandler{
 		entryService:  entryService,
 		configService: configService,
 		rbacService:   rbacService,
 		auditService:  auditService,
+		cacheService:  cacheService,
+	}
+}
+
+// invalidateOpenAPICache 内容变更后失效该站点的 OpenAPI 内容缓存（R5）。
+//
+// 为什么内容写入要清内容缓存：populate 把「被引用条目的 title/slug」嵌进了投递响应并进缓存，
+// 改了作者名后文章的列表缓存里仍是旧名字。清的是 contful:content:{site}:*，SCAN 通配天然
+// 覆盖 populate 追加的 :p=<hash> 段（段在 key 末尾，失效逻辑零改动）。
+//
+// 调用约定：
+//   - 必须在响应写出**之后**调用（清缓存失败不得改变响应）；
+//   - 失败只记日志，不回滚业务（与审计 / webhook 同口径）；
+//   - cacheService 未注入（单测 / 未启用 Redis 的部署）时静默跳过。
+func (h *EntryHandler) invalidateOpenAPICache(ctx context.Context, siteID uuid.UUID) {
+	if h.cacheService == nil {
+		return
+	}
+	if _, err := h.cacheService.InvalidateSite(ctx, siteID.String()); err != nil {
+		log.Warn().Err(err).Str("site_id", siteID.String()).Msg("invalidate openapi cache failed")
 	}
 }
 
@@ -145,21 +169,20 @@ func (h *EntryHandler) Get(c *gin.Context) {
 
 	resp := entry.ToResponse()
 
-	// 支持 ?populate=field1,field2 展开关联
-	populateStr := c.Query("populate")
-	if populateStr != "" {
-		populateFields := strings.Split(populateStr, ",")
-		// trim whitespace
-		for i := range populateFields {
-			populateFields[i] = strings.TrimSpace(populateFields[i])
-		}
-		// T02 最小接线：PopulateRelations 新增 siteID 参数（站点隔离）。
-		// handler 解析 populate 的三处（parsePopulate / 错误文案 / ErrPopulateTooManyRefs 的 400 映射）由 T03 接手。
+	// 支持 ?populate=field1,field2 展开关联（v1.7.0：1 跳上限 / 字段数 ≤5 / 名字白名单，见 populate_param.go）
+	populateFields, err := parsePopulate(c.Query("populate"))
+	if err != nil {
+		middleware.BadRequest(c, err.Error())
+		return
+	}
+	if len(populateFields) > 0 {
 		resolved, err := h.entryService.PopulateRelations(c.Request.Context(), siteID, []*model.Entry{entry}, populateFields)
 		if err != nil {
 			h.handleError(c, err)
 			return
 		}
+		// 解析不到任何引用时 resolved 为 nil / 无该 entry 键 → resp.Resolved 保持 nil，
+		// _resolved 键不出现（AC1：不传 populate 与传了但无引用时都不改变响应形状）
 		if rd, ok := resolved[entry.ID.String()]; ok {
 			resp.Resolved = rd
 		}
@@ -211,6 +234,17 @@ func (h *EntryHandler) List(c *gin.Context) {
 	filter.SortField = c.DefaultQuery("sort_field", "updated_time")
 	filter.SortOrder = c.DefaultQuery("sort_order", "desc")
 
+	// populate 参数（v1.7.0 新增）：空 → nil（等价于未请求，响应不得改变）
+	populateFields, err := parsePopulate(c.Query("populate"))
+	if err != nil {
+		middleware.BadRequest(c, err.Error())
+		return
+	}
+	// WithValues 只在带 populate 时置位：不带 schema_id 的 ListBySite 必须先预载
+	// Values(+Field) 才能拿到 relation refs；置位会让 SQL 从 3 条变 6 条，
+	// 所以不传 populate 时必须保持 false（AC3 的回归基线）。
+	filter.WithValues = len(populateFields) > 0
+
 	entries, total, err := h.entryService.List(c.Request.Context(), siteID, filter, page, pageSize)
 	if err != nil {
 		h.handleError(c, err)
@@ -221,6 +255,26 @@ func (h *EntryHandler) List(c *gin.Context) {
 	items := make([]model.EntryResponseWithType, len(entries))
 	for i, e := range entries {
 		items[i] = e.ToResponseWithType()
+	}
+
+	// 展开 relation 引用：结果写进 items[i].Resolved（_resolved，omitempty）
+	// 整页只解析一次（PopulateRelations 内部把全页 ref 合并成 1 条 IN 查询，与 ref 数无关）
+	if len(populateFields) > 0 {
+		// service.List 返回 []model.Entry（值切片），PopulateRelations 收 []*model.Entry
+		entryPtrs := make([]*model.Entry, len(entries))
+		for i := range entries {
+			entryPtrs[i] = &entries[i]
+		}
+		resolved, err := h.entryService.PopulateRelations(c.Request.Context(), siteID, entryPtrs, populateFields)
+		if err != nil {
+			h.handleError(c, err)
+			return
+		}
+		for i, e := range entries {
+			if rd, ok := resolved[e.ID.String()]; ok {
+				items[i].Resolved = rd
+			}
+		}
 	}
 
 	middleware.OK(c, model.EntryListResponse{
@@ -368,6 +422,11 @@ func (h *EntryHandler) Update(c *gin.Context) {
 	}
 
 	EmitWebhookEvent(siteID, "content.updated", entry.ToResponse(), nil)
+
+	// R5：跨 published 边界才影响投递面（只改 draft 不打 SCAN）
+	if transition.From == model.EntryStatusPublished || transition.To == model.EntryStatusPublished {
+		h.invalidateOpenAPICache(c.Request.Context(), siteID)
+	}
 }
 
 // Delete 删除条目
@@ -395,6 +454,9 @@ func (h *EntryHandler) Delete(c *gin.Context) {
 	}
 
 	EmitWebhookEvent(siteID, "content.deleted", gin.H{"id": id.String()}, nil)
+
+	// R5：拿不到被删条目的原状态（service.Delete 只返回 error），删除本身低频 → 总是清
+	h.invalidateOpenAPICache(c.Request.Context(), siteID)
 }
 
 // Publish 发布条目
@@ -430,6 +492,9 @@ func (h *EntryHandler) Publish(c *gin.Context) {
 	}
 
 	EmitWebhookEvent(siteID, "content.published", entry.ToResponse(), nil)
+
+	// R5：刚发布 → 投递面必然变化
+	h.invalidateOpenAPICache(c.Request.Context(), siteID)
 }
 
 // Unpublish 取消发布
@@ -457,6 +522,9 @@ func (h *EntryHandler) Unpublish(c *gin.Context) {
 	}
 
 	EmitWebhookEvent(siteID, "content.unpublished", entry.ToResponse(), nil)
+
+	// R5：刚撤销发布 → 投递面必然变化
+	h.invalidateOpenAPICache(c.Request.Context(), siteID)
 }
 
 // GetVersions 获取版本历史
@@ -476,6 +544,35 @@ func (h *EntryHandler) GetVersions(c *gin.Context) {
 	}
 
 	middleware.OK(c, versions)
+}
+
+// GetReferences 查询引用了本条目的条目摘要（反向引用，只读展示）。
+//
+// 契约：
+//   - 空结果返回 `[]`（不是 `null`）—— 控制台据此判定"整块不渲染"；
+//   - 条目不存在或不属于本站 → 404（沿用 ErrEntryNotFound，防跨站探测）；
+//   - 引用者摘要带 schema_name / title / updated_at（无 title 字段时兜底 "Untitled"）；
+//   - 站点隔离与 LIMIT 200 都在 SQL 里（service.GetReferencingEntries → repo.FindReferencingEntries）。
+func (h *EntryHandler) GetReferences(c *gin.Context) {
+	siteID := middleware.GetSiteID(c)
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		middleware.BadRequest(c, "invalid entry id")
+		return
+	}
+
+	refs, err := h.entryService.GetReferencingEntries(c.Request.Context(), siteID, id)
+	if err != nil {
+		h.handleError(c, err)
+		return
+	}
+	if refs == nil {
+		// service 已保证返回空切片，这里再兜一层：JSON 里必须是 [] 而不是 null
+		refs = []model.ReferencingEntry{}
+	}
+
+	middleware.OK(c, refs)
 }
 
 // ============ 批量操作 ============
@@ -505,6 +602,11 @@ func (h *EntryHandler) BatchDelete(c *gin.Context) {
 			service.WithAuditSiteID(siteID), service.WithResourceType("entry"),
 			service.WithDetails(batchAuditDetails(len(req.IDs), result)))
 	}
+
+	// R5：全失败时投递面没变，不必清
+	if result != nil && result.SuccessCount > 0 {
+		h.invalidateOpenAPICache(c.Request.Context(), siteID)
+	}
 }
 
 // BatchPublish 批量发布
@@ -531,6 +633,11 @@ func (h *EntryHandler) BatchPublish(c *gin.Context) {
 			service.WithAuditSiteID(siteID), service.WithResourceType("entry"),
 			service.WithDetails(batchAuditDetails(len(req.IDs), result)))
 	}
+
+	// R5：全失败时投递面没变，不必清
+	if result != nil && result.SuccessCount > 0 {
+		h.invalidateOpenAPICache(c.Request.Context(), siteID)
+	}
 }
 
 // BatchUnpublish 批量取消发布
@@ -556,6 +663,11 @@ func (h *EntryHandler) BatchUnpublish(c *gin.Context) {
 		_ = h.auditService.LogFromGin(c, model.AuditLevelInfo, model.AuditTypeContent, "entry:batch_unpublish",
 			service.WithAuditSiteID(siteID), service.WithResourceType("entry"),
 			service.WithDetails(batchAuditDetails(len(req.IDs), result)))
+	}
+
+	// R5：全失败时投递面没变，不必清
+	if result != nil && result.SuccessCount > 0 {
+		h.invalidateOpenAPICache(c.Request.Context(), siteID)
 	}
 }
 
@@ -616,6 +728,9 @@ func (h *EntryHandler) handleError(c *gin.Context, err error) {
 		middleware.BadRequest(c, "invalid status: must be one of draft|published|archived")
 	case errors.Is(err, service.ErrEntryStatusForbidden):
 		middleware.Forbidden(c, "permission denied: entry:publish")
+	case errors.Is(err, service.ErrPopulateTooManyRefs):
+		// AC9：populate 的 ref 总数超限 → 400，文案自带 "max 200"（不静默截断）
+		middleware.BadRequest(c, err.Error())
 	case errors.Is(err, service.ErrEntryReferenced):
 		var refErr *service.ReferencedError
 		if errors.As(err, &refErr) {

@@ -38,7 +38,7 @@ func newCanPublishTestContext(claims *middleware.Claims) *gin.Context {
 // 即使 claims 是超管也必须 false —— canPublish 的第一道判断就是 rbacService == nil，
 // 保证"没接 RBAC 的环境不会误放行发布权限"（发布仍可走 POST /:id/publish 的路由级检查）。
 func TestCanPublishFailClosedWithoutRBAC(t *testing.T) {
-	h := NewEntryHandler(nil, nil, nil, nil)
+	h := NewEntryHandler(nil, nil, nil, nil, nil)
 
 	superAdminClaims := &middleware.Claims{UserID: uuid.New(), IsSuperAdmin: true}
 
@@ -66,7 +66,7 @@ func TestCanPublishFailClosedWithoutRBAC(t *testing.T) {
 // 不会触碰 db / 缓存，因此这个用例不需要 DB。
 // 如果 canPublish 漏了 IsSuperAdmin 分支，超管会被自己的 403 挡住 —— 这个断言就是守它。
 func TestCanPublishSuperAdminAllowed(t *testing.T) {
-	h := NewEntryHandler(nil, nil, &service.RBACService{}, nil)
+	h := NewEntryHandler(nil, nil, &service.RBACService{}, nil, nil)
 
 	claims := &middleware.Claims{UserID: uuid.New(), IsSuperAdmin: true}
 	if got := h.canPublish(newCanPublishTestContext(claims)); !got {
@@ -78,7 +78,7 @@ func TestCanPublishSuperAdminAllowed(t *testing.T) {
 //
 // 与 middleware.RequirePermission 的语义保持一致：没有可信身份就不给发布权限。
 func TestCanPublishFailClosedWithoutClaims(t *testing.T) {
-	h := NewEntryHandler(nil, nil, &service.RBACService{}, nil)
+	h := NewEntryHandler(nil, nil, &service.RBACService{}, nil, nil)
 
 	tests := []struct {
 		name   string

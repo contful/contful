@@ -220,7 +220,7 @@ func runServer() {
 	userHandler := handler.NewUserHandler(userService, auditService)
 	siteHandler := handler.NewSiteHandler(siteService, auditService)
 	schemaHandler := handler.NewSchemaHandler(schemaService)
-	entryHandler := handler.NewEntryHandler(entryService, configService, rbacService, auditService)
+	entryHandler := handler.NewEntryHandler(entryService, configService, rbacService, auditService, cacheService)
 	scheduleHandler := handler.NewScheduleHandler(scheduleService)
 	assetHandler := handler.NewAssetHandler(assetService)
 	tokenHandler := handler.NewAPITokenHandler(tokenService, auditService)
@@ -438,9 +438,18 @@ func runServer() {
 			protected.GET("/content/entries/scheduled",
 				middleware.RequirePermission(rbacService, "entry:read"),
 				scheduleHandler.ListScheduled)
+			// 关联条目选项回查（静态路径必须在 :id 之前注册，否则 "options" 会被当作 :id 解析成 UUID）
+			// 修复 N9：该路由自 v1.6.10 起从未注册，options?ids= 一直落到 :id → 恒 400 invalid entry id。
+			protected.GET("/content/entries/options",
+				middleware.RequirePermission(rbacService, "entry:read"),
+				entryHandler.GetOptions)
 			protected.GET("/content/entries/:id",
 				middleware.RequirePermission(rbacService, "entry:read"),
 				entryHandler.Get)
+			// 反向引用（谁引用了本条目，只读展示）
+			protected.GET("/content/entries/:id/references",
+				middleware.RequirePermission(rbacService, "entry:read"),
+				entryHandler.GetReferences)
 			protected.PUT("/content/entries/:id",
 				middleware.RequirePermission(rbacService, "entry:write"),
 				entryHandler.Update)
