@@ -114,7 +114,7 @@ func main() {
 	// 内容读取路由（需 Token 认证）
 	// GET  /api/v1/content/:slug         — 列出指定内容类型的已发布条目
 	// GET  /api/v1/content/:slug/:id     — 获取单个已发布条目
-	api.GET("/content/:slug", middleware.RequireRead(), func(c *gin.Context) {
+	api.GET("/content/:slug", middleware.RequireScope(model.ScopeRead), func(c *gin.Context) {
 		tc := middleware.GetTokenContext(c)
 		if tc == nil {
 			c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
@@ -151,7 +151,7 @@ func main() {
 		c.JSON(http.StatusOK, model.NewSuccessResponse(resp))
 	})
 
-	api.GET("/content/:slug/:id", middleware.RequireRead(), func(c *gin.Context) {
+	api.GET("/content/:slug/:id", middleware.RequireScope(model.ScopeRead), func(c *gin.Context) {
 		tc := middleware.GetTokenContext(c)
 		if tc == nil {
 			c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
@@ -190,7 +190,7 @@ func main() {
 		c.JSON(http.StatusOK, model.NewSuccessResponse(item))
 	})
 
-	api.POST("/content/:slug", middleware.RequireWrite(), func(c *gin.Context) {
+	api.POST("/content/:slug", middleware.RequireScope(model.ScopeWriteDraft), func(c *gin.Context) {
 		c.JSON(http.StatusOK, model.NewSuccessResponse(gin.H{
 			"message": "write API coming in M2",
 			"slug":    c.Param("slug"),
@@ -200,7 +200,7 @@ func main() {
 	// 站点配置路由（需 Token 认证）
 	// GET /api/v1/configs      — 无参数时返回公开配置键值对
 	// GET /api/v1/configs/:key — 获取指定 key 的配置值
-	api.GET("/configs", func(c *gin.Context) {
+	api.GET("/configs", middleware.RequireScope(model.ScopeRead), func(c *gin.Context) {
 		tc := middleware.GetTokenContext(c)
 		if tc == nil {
 			c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
@@ -228,7 +228,7 @@ func main() {
 		c.JSON(http.StatusOK, model.NewSuccessResponse(result))
 	})
 
-	api.GET("/configs/:key", func(c *gin.Context) {
+	api.GET("/configs/:key", middleware.RequireScope(model.ScopeRead), func(c *gin.Context) {
 		tc := middleware.GetTokenContext(c)
 		if tc == nil {
 			c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
@@ -256,8 +256,10 @@ func main() {
 	// GraphQL API（需 Token 认证）
 	gqlResolver := graphql.NewResolver(entryRepo, csRepo, fieldRepo, assetRepo)
 	gqlBuilder := graphql.NewSchemaBuilder(csRepo, fieldRepo, gqlResolver)
-	api.POST("/graphql", graphql.GraphQLHandler(gqlBuilder))
-	api.GET("/graphql", graphql.GraphQLHandler(gqlBuilder))
+	// v1.9：GraphQL 目前只暴露 Query（读操作），因此**两个方法都要 read**，
+	// 绝不能用 write_draft —— 否则只读 Token 的 GraphQL 读能力会被误判为越权。
+	api.POST("/graphql", middleware.RequireScope(model.ScopeRead), graphql.GraphQLHandler(gqlBuilder))
+	api.GET("/graphql", middleware.RequireScope(model.ScopeRead), graphql.GraphQLHandler(gqlBuilder))
 
 	// 启动服务
 	srv := &http.Server{

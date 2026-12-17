@@ -4,11 +4,47 @@ package repository
 
 import (
 	"context"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// StringArray PostgreSQL JSONB []string 类型（openapi 侧自带实现）。
+//
+// 为什么不用 gorm.io/datatypes：openapi 没有这个依赖，v1.9 不新增第三方依赖；
+// 该实现与 admin/internal/model/token.go 里的 StringArray 同构，
+// 保证同一列在两端读写行为一致。
+type StringArray []string
+
+// Scan 实现 sql.Scanner
+func (s *StringArray) Scan(value interface{}) error {
+	if value == nil {
+		*s = nil
+		return nil
+	}
+	bytes, ok := value.([]byte)
+	if !ok {
+		// 某些驱动（或 jsonb 的 text 形式）会返回 string
+		if str, okStr := value.(string); okStr {
+			bytes = []byte(str)
+		} else {
+			return errors.New("type assertion to []byte failed")
+		}
+	}
+	return json.Unmarshal(bytes, s)
+}
+
+// Value 实现 driver.Valuer
+func (s StringArray) Value() (driver.Value, error) {
+	if s == nil {
+		return "[]", nil
+	}
+	return json.Marshal(s)
+}
 
 // APITokenRepository Token 数据访问层
 type APITokenRepository struct {
@@ -56,6 +92,8 @@ type APIToken struct {
 	CreatedTime  time.Time  `gorm:"column:created_time;autoCreateTime"`
 	UpdatedTime  time.Time  `gorm:"column:updated_time;autoUpdateTime"`
 	DeletedTime  *time.Time `gorm:"column:deleted_time;type:timestamptz"`
+	// Scopes 权限范围（v1.9）。DB 默认 '["read"]'，存量行由列默认值即完成回填。
+	Scopes StringArray `gorm:"type:jsonb;not null;default:'[\"read\"]'"`
 }
 
 func (APIToken) TableName() string {
