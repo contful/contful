@@ -400,7 +400,11 @@
     "folders": "Folders",
     "allFiles": "All Files",
     "selectFolder": "Upload to",
-    "noFolder": "Root"
+    "noFolder": "Root",
+    "blockedTitle": "No se puede eliminar",
+    "blockedTip": "Los siguientes recursos siguen referenciados por contenido y no se pueden eliminar:",
+    "blockedRefCount": "{count} referencias",
+    "blockedFolderTip": "{count} recursos de esta carpeta siguen referenciados por contenido y no se pueden eliminar"
   },
   "mediaInput": {
     "select": "Seleccionar recurso",

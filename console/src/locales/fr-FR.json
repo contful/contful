@@ -400,7 +400,11 @@
     "folders": "Folders",
     "allFiles": "All Files",
     "selectFolder": "Upload to",
-    "noFolder": "Root"
+    "noFolder": "Root",
+    "blockedTitle": "Suppression impossible",
+    "blockedTip": "Les ressources suivantes sont encore référencées par du contenu et ne peuvent pas être supprimées :",
+    "blockedRefCount": "{count} références",
+    "blockedFolderTip": "{count} ressources de ce dossier sont encore référencées par du contenu et ne peuvent pas être supprimées"
   },
   "mediaInput": {
     "select": "Choisir une ressource",

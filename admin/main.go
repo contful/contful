@@ -246,14 +246,23 @@ func runServer() {
 	r := gin.New()
 	r.Use(gin.Recovery())
 
-	// 注入 DataSigner + Hasher 到请求 context（供 GORM callback 使用）
+	// 注入 Hasher 到请求 context（供 GORM callback 按 crypto_mode 选哈希函数）
+	//
+	// v1.9.2（H1）：Hasher 的注入**与 DataSigner 解耦**。原本它套在「dataSigner.IsEnabled()」
+	// 里，于是「全局签名密钥不可用 + crypto_mode=sm」时写侧回退 SHA-256，而读侧
+	// （handler/integrity.go 的 integrityAlg）按 sm 判 HMAC-SM3 → 两边又对不上。
+	// 现在写侧只要 GetCryptoProvider() 可用就注入，与读侧判定严格对齐。
+	if auditHasher != nil {
+		r.Use(func(c *gin.Context) {
+			c.Request = c.Request.WithContext(audit.WithHasher(c.Request.Context(), auditHasher))
+			c.Next()
+		})
+	}
+
+	// 注入 DataSigner 到请求 context（供 GORM callback 给 system_users / schemas 签名）
 	if dataSigner != nil && dataSigner.IsEnabled() {
 		r.Use(func(c *gin.Context) {
-			ctx := audit.WithSigner(c.Request.Context(), dataSigner)
-			if auditHasher != nil {
-				ctx = audit.WithHasher(ctx, auditHasher)
-			}
-			c.Request = c.Request.WithContext(ctx)
+			c.Request = c.Request.WithContext(audit.WithSigner(c.Request.Context(), dataSigner))
 			c.Next()
 		})
 	}
