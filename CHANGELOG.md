@@ -7,73 +7,125 @@
 
 ## [1.8.0] - 2026-12-17
 
-> 本版本聚焦「**media（媒体）字段类型 P0 单选闭环**」：写侧强校验 → 落值 → 读侧展开 → 删除保护，
-> 外加 `password` 字段类型收口。**零 DDL / 零表结构变更 / 零 ENUM 变更**（企业版可直接同步代码）。
+> 本版本聚焦「**media（媒体）字段类型 P0 单选闭环**」：写侧强校验 → 落值 → 读侧展开（admin / OpenAPI REST / GraphQL）
+> → 引用计数 → 删除保护，外加 `password` 字段类型收口。**零 DDL / 零表结构变更 / 零 ENUM 变更**（企业版可直接同步代码）。
 > 多选 UI、GraphQL `[Asset]`、反向引用查询与 JSONB GIN 索引排 P1。
 
 ### Added
 
 - **media 字段类型闭环（P0 单选）**
   - 值形态唯一事实源：`{"asset_ids":["<asset-uuid>"]}`（P0 单选也是 1 元素数组，P1 多选零迁移）；
-    `text_value` 落首个 asset id 供检索/反查（media 不参与关键词搜索）
-  - 写侧校验（`POST/PUT /content/entries`）：asset 必须存在、必须属于本站点、`asset_ids` 必须是
-    字符串数组且元素为合法 UUID、单选硬限 1 个、落在 `config.media.asset_types` 白名单内；
-    **违反一律 400 且错误信息指明字段名**（不是 500）
-  - 读侧展开：`GET /content/entries?populate=<media 字段>`（列表与详情同一条路径）返回
-    `_resolved.<field>[]`（`AssetSummaryItem`：`id/type/name/original_name/url/thumbnail_url/mime_type/width/height/alt/title`）；
-    media 与 relation 共用 `_resolved` 命名空间，**值恒为数组**；不传 `populate` 时响应与 SQL 条数
-    与 v1.7.1 完全一致
-  - OpenAPI REST `?populate=` 对 media 字段生效：`fields.cover` 由裸 id 数组改写为
-    `[{id, type, name, filename, url, thumbnail_url, mime_type, size, width, height, alt, title}]`；
-    asset 已被删 → `[]`；缓存键复用既有 `:p=<hash>` 维度（无新参数、失效逻辑不变）
-  - GraphQL media 字段返回完整 `Asset` 对象（`id/url/filename/name/mimeType/size/width/height/duration/thumbnail/alt/title`）
-  - `used_count` 引用计数接线：随「落值 / 改值 / 删条目 / 批量删条目」在**同一事务**内增减
-    （口径 = 引用该资源的 (entry, field) 对数，同一字段内重复 id 只计 1）
-  - 资源删除保护：`used_count > 0` 时 `DELETE /assets/:id`、批量删除、删除文件夹一律 **409 +
-    `data.blocked[{asset_id,name,used_count}]`**；`?force=true` 为逃生阀
-  - `GET /assets?ids=a,b,c` 批量回查（对称 `options?ids=`：去重、上限 100、超出 400 不静默截断）
-  - 控制台：Schema Builder 新增 media 配置面板（允许的媒体类型）；新增 `MediaPicker` / `MediaInput` /
-    `MediaSummary` 三个组件；条目列表 media 列直接吃 `_resolved`（**额外请求数 = 0**，
-    资源已删的行也不回退请求，直接降级占位）
-  - i18n：新增 `mediaInput.*` / `mediaPicker.*`（9 个 locale 同步；`fieldTypes.media` 与 `media.*` 此前已有）
+    `text_value` 落归一化后的首个 asset id（供检索 / 反查；**media 不参与关键词搜索**）
+  - 写侧校验（`POST/PUT /content/entries`）：值必须是对象 → `asset_ids` 必须是字符串数组 → 每个元素是合法 UUID
+    → 去重后 ≤ 1 个（P0 单选硬限）→ asset 存在且属于当前站点 → 落在 `config.media.asset_types` 白名单内
+    → 归一化后落库。**违反一律 400**，文案形如 `field <字段名>: <原因>`
+    （例：`field cover: asset <uuid> not found in this site`、
+    `field cover: asset <uuid> type 'video' is not allowed, allowed: [image]`）；
+    超限有两种文案：`media single select only accepts 1 asset, got N`（未开多选）/
+    `multi-select media is not supported yet (v1.8.0)`（存量 `config.media.multiple=true`，显式拒绝优于静默截断）
+  - admin 读侧展开：`GET /content/entries?populate=<media 字段>`（列表与详情同一条路径）新增
+    `_resolved.<field>[]`，元素 = `AssetSummaryItem`
+    （`id/type/name/original_name/url/thumbnail_url/mime_type/width/height/alt/title`）。
+    media 与 relation 共用 `_resolved` 命名空间、**值恒为数组**（P0 单选为 1 元素数组）；
+    **asset 已删 / 跨站 / 软删时该 field 键不出现**（不写空键，与 relation 一致，前端按 `populate` 是否已请求降级）；
+    不传 `populate` 时响应与 SQL 条数与 v1.7.1 完全一致
+  - OpenAPI REST 读侧展开：`?populate=` 现在也认 media 字段，`fields.cover` 由裸 id 数组改写为
+    `[ResolvedAsset]`（`id/type/name/filename/url/thumbnail_url?/mime_type/size/width?/height?/alt?/title?`，
+    `filename` 取 `original_name`）；**asset 已被删 → `[]`**（不是 `null`、不是裸 id 数组）；
+    缓存键复用既有 `:p=<hash>` 维度（无新参数、失效逻辑不变）
+  - GraphQL 读侧展开：media 字段返回 `Asset` 对象
+    （`id/url/filename/name/mimeType/size/width/height/duration/thumbnail/alt/title`）；
+    解析不到（asset 已删 / 跨站 / 软删）→ 该字段 `null`
+  - `used_count` 引用计数接线（U1）：`创建条目 / 更新条目 / 删除条目 / 批量删除条目` 四处在**同一个数据库事务**
+    内增减计数（与条目写入同 tx，不会漂移）。口径 = 引用该资源的 **(entry, field) 对数**
+    （同一字段内重复 id 只计 1）；更新走 new − old 差值（字段值没变 → 不产生 UPDATE）；
+    删条目用 1 条 SQL 取该批条目的全部引用再扣减
+  - 资源删除保护（Q4）：被引用且未 `force` 时
+    - `DELETE /assets/:id` → **409** `data.blocked[{asset_id,name,used_count}]`
+    - `DELETE /assets/batch-delete` → **整批拒绝**（不部分成功），`blocked[]` 列出全部被引用资源
+    - `DELETE /assets/folders/:id` → **409** `data.folder_id` + `data.blocked_count`（不列 `blocked[]`；
+      拦截范围含**子孙文件夹**，递归 CTE 统计）
+    - 409 文案三选一：`资源正被 N 处内容引用，无法删除` / `N 个资源正被内容引用，无法删除` /
+      `文件夹内有 N 个资源正被内容引用，无法删除`；`blocked[]` 顺序稳定（`used_count` 降序 → `asset_id` 升序）
+    - 三个入口都支持 `?force=true`（只认 `true` / `1`）作为逃生阀 —— force 只跳过「被引用」这道保护，
+      **不跳过站点归属校验**
+  - `GET /assets?ids=a,b,c` 批量回查（对称 `options?ids=`）：去重保序、上限 100、
+    非法 UUID → 400 `invalid ids: <项>`、去重后超限 → 400 `too many ids (max 100, got N)`（不静默截断）、
+    空串 / 全空白 → 视为未传 ids（走常规过滤，不报错）。
+    ⚠️ **未显式传 `page_size` 时后端把页大小提升到 `len(ids)`（≤100）** ——
+    否则默认 20 会让 31 个 id 只回 20 条（静默丢数据）；显式传了 `page_size` 就完全按调用方的来。
+    `total` = 命中数，`items` 排序仍是 `created_time DESC`（要按 `asset_ids` 顺序回填需前端自行重排）
+  - 控制台：
+    - 字段类型新增 `media`；Schema Builder 新增 media 配置面板（多选开关 / 允许的资源类型 / 最大数量），
+      后两项与多选开关在界面上标注「仅多选时生效，当前版本固定为 1」
+    - 新增 `MediaPicker`（媒体库选择弹窗）/ `MediaInput`（表单字段，含更换、移除、资源已删降级）/
+      `MediaSummary`（只读摘要）三个组件 + `useAssetLabels` composable
+    - 条目列表 media 列直接吃 `_resolved`（**额外请求数 = 0**）；回退判据是「本次请求是否已 populate」
+      而不是 `_resolved.length` —— asset 已删时显示占位，**不会**触发 `/assets?ids=` 回查
+    - 条目编辑弹窗改为带 `populate` 请求（弹窗内 media / relation 标签一次拿齐，0 额外请求）
+    - i18n：新增 `mediaInput.*`、`mediaPicker.*` 与 `fields.mediaMultiple` / `fields.mediaAssetTypes` /
+      `fields.mediaMaxCount` 等 key（9 个 locale 同步）
 
 ### Changed
 
-- **GraphQL `Asset` 类型全字段可空（契约放宽，非破坏性）**：`url` / `filename` 此前是 NonNull，
+- **GraphQL `Asset` 类型改为全字段可空（契约放宽，非破坏性）**：`id` / `url` / `filename` 此前是 NonNull，
   只要有 media 数据就会因 `Cannot return null for non-nullable field Asset.url` 打挂**整条查询**。
   现全部改为可空，并补齐 `name` / `duration` / `thumbnail` / `alt` / `title`；
-  resolver 侧保证「asset 存在 → 完整对象；asset 已删 / 跨站 / 软删 → 整个字段 `null`」，
-  **绝不返回半残对象**。客户端按可空处理即可（现有查询无需改写）
+  resolver 侧对等保证「asset 存在 → 完整对象；asset 已删 / 跨站 / 软删 → 整个字段 `null`」，
+  **绝不返回半残对象**。现有查询无需改写
 - **`password` 字段类型收口**：`POST/PUT /content/schemas/:id/fields` 不再接受 `field_type=password`
   （DTO `oneof` 移除 + 服务层 `model.AllowedFieldTypes` 白名单二次校验 → 400）。
-  存量 password 字段**只读可用**（白名单只在 create/update 生效，读路径不拦）；DB 枚举 `field_type` **未改动**
+  存量 password 字段**只读可用**（白名单只在 create/update 生效，读路径不拦）；DB 枚举 `field_type` **未改动**；
+  控制台字段类型表同样不含 password
 - `model.FieldTypes`（含 password 的死切片，全仓零引用）删除，替换为白名单 `model.AllowedFieldTypes`
-  + 判定函数 `model.IsAllowedFieldType`；DTO `oneof` 与白名单的一致性由单测反射断言守住漂移
-- media 与 relation 共用 populate 分派表（`populateKindOf`）：**未登记的字段类型绝不进展开路径**；
-  单请求上限仍是 200，但改为 relation refs + media asset ids **合并计数**
-- 控制台：条目编辑弹窗改为带 `populate` 请求（弹窗内 media 缩略图直接吃 `_resolved`，0 额外请求）
+  + 判定函数 `model.IsAllowedFieldType`；DTO `oneof` 与白名单的一致性由单测**反射断言**守住漂移
+- **`?populate=` 分派表化**：不再只认 `relation`（`populateKindOf` 返回 `relation` / `media` / 空）。
+  未登记的字段类型仍然**绝不进展开路径**（避免 text 字段里的 UUID 被当引用查库）。
+  字段数上限 5、深度 1、`too many refs to resolve` 文案均未改；单请求上限仍是 200，
+  但改为 relation refs + media asset ids **合并计数**（不按类别各给一份配额）
+- **`DELETE /assets/*` 语义变更**：从「无条件删除」变为「被引用就 409」；
+  同时现在强制要求站点上下文（缺 `X-Site-ID` → 401）与站点归属（跨站按 404）
 
 ### Fixed
 
-- **relation 字段非法值从 500 改为 400**（行为变更）：`validateRelationValue` 此前返回裸 `error`，
-  落进 handler 的 `default: InternalError` → 客户端看到 500。现统一为 `FieldValueError` → 400，
-  错误信息带字段名（与 media 同一套文案风格）
-- **资源删除的跨站删除面**：`DELETE /assets/:id`、批量删除、`DELETE /assets/folders/:id` 此前不做
-  站点归属校验（拿到任意站点 UUID 就能删）→ 现一律要求站点归属，不在本站按 404 处理（不泄露存在性）。
-  顺手补的既有安全洞
-- **删除文件夹绕过删除保护**：`DeleteFolder` 在事务内直接删掉文件夹下的资源，
-  现先统计文件夹内 `used_count > 0` 的资源数，非 `force` 时 409
-- **GraphQL media 分支读了两个从未写入过的键**（`media_id` / `url`）→ 恒为 `null`；
+- **relation 字段非法值从 500 改为 400**：`validateRelationValue` 的 6 处校验此前返回裸 `fmt.Errorf`，
+  落进 handler 的 `default: InternalError` → 客户端看到 500。现统一为 `*FieldValueError`
+  （`field <字段名>: <原因>`）→ 400；handler 新增 `ErrInvalidFieldValue` 的 400 分支
+  （media 的校验走同一条通道）
+- **资源删除的跨站删除面（既有安全洞）**：`DELETE /assets/:id`、`DELETE /assets/batch-delete`、
+  `DELETE /assets/folders/:id` 此前不做站点归属校验（拿到别站的资源 UUID 就能删）。
+  现三个入口都要求站点归属，跨站 / 已软删 / 不存在一律 **404 且同一响应**（不泄露存在性）；
+  批量删除里只要有一个 id 不在本站就**整批拒绝**
+- **删除文件夹绕过引用保护**：`AssetRepository.DeleteFolder` 在事务里直接把文件夹下的资源删掉，
+  绕过了单资源的 `used_count` 保护。现先用 `CountReferencedInFolder`（递归 CTE，含子孙文件夹）拦一道
+- **GraphQL media 分支读了两个从未被写入过的键**（`media_id` / `url`）→ media 字段恒返回 `null`；
   已按新值形态整块替换并删掉这两个错键
-- openapi 表名守卫测试把 `assets` 补进 `unprefixedTableNames`（新 asset 仓库误写裸表名会被抓）
+- **控制台媒体库列表恒为空（既有 bug）**：`getAssets()` 委托的 `assetApi.list()` 把 axios 的
+  `response.data`（即整个信封 `{code,msg,data}`）标注成了 `AssetListResponse`，调用方读 `res.items`
+  永远 `undefined` → 媒体库页渲染空列表。现改为委托 `listAssets()` 并统一读 `res.data.items` /
+  `res.data.total`（信封形态与其它 api 模块一致，类型与运行时一致）
+- openapi 表名守卫测试把 `assets` 补进 `unprefixedTableNames`（新 asset 仓库若误写裸表名会被抓）
+
+### Known Issues
+
+- `GET /assets/:id` 与 `PUT /assets/:id` 仍无站点归属校验（本期只修了 Delete 系列）
+- 控制台删除资源时尚未消费 409 的 `data.blocked`（后端已拦截，前端只得到失败提示）；
+  逐条列出「被哪几个资源挡住」属后续增强
+- `DELETE /assets/folders/:id` 的引用拦截范围（递归 CTE，含子孙文件夹）比实际删除范围
+  （仓库层只递归一层子文件夹）更广：**多拦不漏删**，孙级资源残留属既有缺陷，另开 issue
 
 ### Migration
 
-- 无需数据库迁移（零 DDL）：`contful_assets` 与 `contful_entry_values` 结构未变，`field_type` 枚举未变
+- 无需数据库迁移（零 DDL）：`contful_assets` / `contful_entry_values` 结构未变，`field_type` 枚举未变
+- **`DELETE /assets/*` 的调用方**：被引用的资源现在返回 409 而不是删除成功 ——
+  要么先解除内容引用，要么显式加 `?force=true`（越过保护删除，引用方读侧降级为占位）
+- **`DELETE /assets/*` 必须带 `X-Site-ID`**（缺 → 401）
 - 存量 media 字段里若有非 `{"asset_ids":[…]}` 形态的历史数据：**读侧全部容错**（跳过 / 降级占位，
-  不 panic 不 500），但**再次保存该条目时**需要把该字段改成合法形态（属预期的写入校验收紧）
+  不 panic 不 500），但① 再次保存该条目时需改成合法形态（属预期的写入校验收紧）；
+  ② **`used_count` 只按主路径形态计账**，带壳历史形态不会被计入（删除条目时也就不会被扣减）
 - 存量 `password` 字段：只读可用；再次编辑该字段定义会返回 400，请改用 `text` 或删除该字段
-- GraphQL 客户端：`Asset.url` / `Asset.filename` 由 NonNull 改为可空，若解析器假设它们必有值请补兜底
+- GraphQL 客户端：`Asset.id` / `Asset.url` / `Asset.filename` 由 NonNull 改为可空，
+  若解析器假设它们必有值请补兜底
 - 控制台权限：填写 media 字段的用户需同时具备 `asset:read`，否则媒体选择器提示无权限（`mediaPicker.noPermission`）
 
 ## [1.7.1] - 2026-12-17
