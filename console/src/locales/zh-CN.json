@@ -265,7 +265,14 @@
     "searchEntries": "搜索条目...",
     "noMatch": "无匹配结果",
     "selectedEntries": "已选条目",
-    "relationHint": "选择要关联的条目"
+    "relationHint": "选择要关联的条目",
+    "mediaMultiple": "多选媒体",
+    "mediaMultipleHint": "多选将在后续版本生效，当前仅保存配置并只允许选择一个资源",
+    "mediaAssetTypes": "允许的资源类型",
+    "mediaAssetTypesHint": "不勾选表示不限类型",
+    "mediaMaxCount": "最大数量",
+    "mediaMaxCountPlaceholder": "仅多选时生效",
+    "mediaMaxCountHint": "仅多选时生效，当前版本固定为 1"
   },
   "fieldTypes": {
     "text": "单行文本",
@@ -392,6 +399,30 @@
     "allFiles": "全部文件",
     "selectFolder": "上传到",
     "noFolder": "根目录"
+  },
+  "mediaInput": {
+    "select": "选择资源",
+    "change": "更换资源",
+    "remove": "移除",
+    "empty": "尚未选择资源",
+    "assetDeleted": "资源已删除",
+    "notSupportedMultiple": "当前版本仅支持单选媒体，多选将在后续版本提供",
+    "assetTypes": {
+      "image": "图片",
+      "video": "视频",
+      "audio": "音频",
+      "document": "文档",
+      "file": "文件"
+    }
+  },
+  "mediaPicker": {
+    "title": "选择媒体资源",
+    "searchPlaceholder": "搜索资源名称...",
+    "noAssets": "媒体库暂无资源",
+    "empty": "无匹配的资源",
+    "noPermission": "无权访问媒体库（需要 asset:read 权限）",
+    "loadFailed": "加载媒体资源失败",
+    "selectedCount": "已选择 {count} 个"
   },
   "users": {
     "title": "用户管理",

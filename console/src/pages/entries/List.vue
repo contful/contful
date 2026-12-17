@@ -11,6 +11,7 @@ import { useSiteStore } from '@/stores/site'
 import { showError, showSuccess } from '@/utils/request'
 import {
   getContentSchemas,
+  POPULATE_FIELD_TYPES,
   type ContentSchema,
 } from '@/api/schema'
 import {
@@ -27,16 +28,22 @@ import {
   batchUnpublishEntries,
   invalidateCache,
   invalidateSchemaCache,
+  resolvedAssets,
+  resolvedRelations,
   type Entry,
   type EntryListFilter,
   type ReferencingEntry,
 } from '@/api/entry'
+import { prewarmAssets } from '@/composables/useAssetLabels'
+import { prewarmRelationLabels } from '@/composables/useRelationLabels'
 import PageHeader from '@/components/PageHeader.vue'
 import TableToolbar from '@/components/common/TableToolbar.vue'
 import RichTextEditor from '@/components/RichTextEditor.vue'
 import JsonEditor from '@/components/JsonEditor.vue'
 import RelationInput from '@/components/RelationInput.vue'
 import RelationSummary from '@/components/RelationSummary.vue'
+import MediaInput from '@/components/MediaInput.vue'
+import MediaSummary from '@/components/MediaSummary.vue'
 import ScheduleCalendar from './ScheduleCalendar.vue'
 
 // 类型守卫：处理 unknown 类型的 error 参数
@@ -115,15 +122,18 @@ const POPULATE_MAX_FIELDS = 5
  * 列表请求要 populate 的字段名（逗号分隔，空串表示不传该参数）。
  *
  * 只覆盖**可见列**（表格只渲染 `fields.slice(0, 1)`，见 F24）：populate 会把不可见
- * relation 字段的全部 ref 摘要也算进响应体积（×N），而编辑弹窗本来就只多发 1 个
+ * relation / media 字段的摘要也算进响应体积（×N），而编辑弹窗本来就只多发 1 个
  * `options?ids=` 请求，收益不成正比（架构 §6.4 决策）。
+ *
+ * v1.8.0：类型白名单从 `relation` 扩到 `POPULATE_FIELD_TYPES`（relation + media）。
+ * media 字段必须走这里，否则列表列只能回退 `/assets?ids=`，AC9（额外请求数 = 0）不成立。
  */
 const populateParam = computed<string>(() => {
   const visible = (selectedType.value?.fields ?? []).slice(0, 1)
   const names = visible
     .filter(
       (f) =>
-        f.field_type === 'relation' &&
+        POPULATE_FIELD_TYPES.includes(f.field_type) &&
         typeof f.name === 'string' &&
         f.name.length > 0 &&
         f.name.length <= POPULATE_NAME_MAX_LEN &&
@@ -133,6 +143,64 @@ const populateParam = computed<string>(() => {
   // 可见列只有 1 个，cap 纯属防御（与后端 maxPopulateFields 一致）
   return names.slice(0, POPULATE_MAX_FIELDS).join(',')
 })
+
+/**
+ * 本次列表请求**已经**populate 的字段名集合。
+ *
+ * 列表里的 `<MediaSummary>` 用它作为回退判据（`populate-requested`）：
+ * 已请求过 populate 时即使 `_resolved` 为空（asset 已删 / 跨站）也**不回退**
+ * `/assets?ids=`，保证 AC9 的「额外请求数 = 0」（F28；不能用 `resolved?.length` 判断）。
+ */
+const populateFieldSet = computed<Set<string>>(() => {
+  const set = new Set<string>()
+  const param = populateParam.value
+  if (!param) return set
+  for (const name of param.split(',')) {
+    if (name) set.add(name)
+  }
+  return set
+})
+
+/**
+ * 编辑弹窗的 populate 参数：覆盖**全部** media / relation 字段（表单要渲染所有字段）。
+ *
+ * 与列表的 populate 不同，这里不限可见列（弹窗里每列都可见）；仍受后端上限
+ * （≤5 个字段 + 字段名白名单）约束，超限的字段退回各自组件的回查路径。
+ * 作用：打开弹窗时一次拿到 `_resolved`，媒体/关联标签 **0 额外请求**（AC9 的同源收益）。
+ */
+const editPopulateParam = computed<string>(() => {
+  const all = selectedType.value?.fields ?? []
+  const names = all
+    .filter(
+      (f) =>
+        POPULATE_FIELD_TYPES.includes(f.field_type) &&
+        typeof f.name === 'string' &&
+        f.name.length > 0 &&
+        f.name.length <= POPULATE_NAME_MAX_LEN &&
+        POPULATE_NAME_RE.test(f.name),
+    )
+    .map((f) => f.name)
+  return names.slice(0, POPULATE_MAX_FIELDS).join(',')
+})
+
+/**
+ * 用条目详情里的 `_resolved` 预热标签缓存（**0 请求**）
+ *
+ * media → 资源摘要缓存（`prewarmAssets`）；relation → 条目标签缓存（`prewarmRelationLabels`）。
+ * 之后 `MediaInput` / `RelationInput` 挂载时的 `ensure*` 全部命中缓存，不再打接口。
+ *
+ * @param entry 详情响应（含 `_resolved`）
+ */
+const prewarmResolvedLabels = (entry: Entry | null | undefined) => {
+  const fields = selectedType.value?.fields ?? []
+  for (const field of fields) {
+    if (field.field_type === 'media') {
+      prewarmAssets(resolvedAssets(entry, field.name))
+    } else if (field.field_type === 'relation') {
+      prewarmRelationLabels(resolvedRelations(entry, field.name))
+    }
+  }
+}
 
 /**
  * 反向引用（只读）：当前编辑中的条目被哪些条目引用。
@@ -264,9 +332,12 @@ const openCreateModal = () => {
 // 打开编辑弹窗
 const openEditModal = async (entry: Entry) => {
   try {
-    const res = await getEntry(entry.id)
+    // 带 populate：一次拿回 media / relation 字段的 `_resolved` 摘要（v1.8.0），
+    // 弹窗里的媒体与关联标签直接命中缓存 → 0 额外请求
+    const res = await getEntry(entry.id, editPopulateParam.value || undefined)
     editingEntry.value = res.data
     formData.value = { ...res.data.values || {} }
+    prewarmResolvedLabels(res.data)
     scheduledPublishTime.value = res.data.scheduled_publish_time || ''
     scheduledUnpublishTime.value = res.data.scheduled_unpublish_time || ''
     showModal.value = true
@@ -746,7 +817,14 @@ onMounted(() => {
                     <RelationSummary
                       v-if="field.field_type === 'relation'"
                       :value="entry.values?.[field.name]"
-                      :resolved="entry._resolved?.[field.name]"
+                      :resolved="resolvedRelations(entry, field.name)"
+                    />
+                    <!-- media 列（v1.8.0）：吃 `_resolved`，populate 已请求过则 0 额外请求（AC9） -->
+                    <MediaSummary
+                      v-else-if="field.field_type === 'media'"
+                      :value="entry.values?.[field.name]"
+                      :resolved="resolvedAssets(entry, field.name)"
+                      :populate-requested="populateFieldSet.has(field.name)"
                     />
                     <template v-else>{{ formatFieldValue(entry.values?.[field.name]) }}</template>
                   </td>
@@ -952,6 +1030,18 @@ onMounted(() => {
             <RelationInput
               :model-value="formData[field.name]?.refs || []"
               @update:model-value="(val: any) => formData[field.name] = { refs: val }"
+              :field="field"
+            />
+          </t-form-item>
+
+          <!-- media（v1.8.0）：值形态 {"asset_ids":["<uuid>"]}，P0 单选 -->
+          <t-form-item
+            v-else-if="field.field_type === 'media'"
+            :label="`${field.label}${((field as any).required ? ' *' : '')}`"
+          >
+            <MediaInput
+              :model-value="formData[field.name]"
+              @update:model-value="(val: any) => formData[field.name] = val"
               :field="field"
             />
           </t-form-item>

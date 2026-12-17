@@ -265,7 +265,14 @@
     "searchEntries": "جستجوی ورودی‌ها...",
     "noMatch": "نتیجه‌ای یافت نشد",
     "selectedEntries": "ورودی‌های انتخاب‌شده",
-    "relationHint": "ورودی‌هایی را که می‌خواهید پیوند دهید انتخاب کنید"
+    "relationHint": "ورودی‌هایی را که می‌خواهید پیوند دهید انتخاب کنید",
+    "mediaMultiple": "رسانه چندگانه",
+    "mediaMultipleHint": "انتخاب چندتایی در نسخه‌های بعدی فعال می‌شود؛ تنظیم ذخیره می‌شود اما فعلاً فقط یک دارایی قابل انتخاب است",
+    "mediaAssetTypes": "انواع مجاز دارایی",
+    "mediaAssetTypesHint": "بدون انتخاب یعنی همه انواع مجاز است",
+    "mediaMaxCount": "حداکثر تعداد",
+    "mediaMaxCountPlaceholder": "فقط برای انتخاب چندتایی",
+    "mediaMaxCountHint": "فقط برای انتخاب چندتایی؛ در این نسخه ۱ است"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -392,6 +399,30 @@
     "allFiles": "All Files",
     "selectFolder": "Upload to",
     "noFolder": "Root"
+  },
+  "mediaInput": {
+    "select": "انتخاب دارایی",
+    "change": "تغییر دارایی",
+    "remove": "حذف",
+    "empty": "هیچ دارایی انتخاب نشده است",
+    "assetDeleted": "دارایی حذف شده است",
+    "notSupportedMultiple": "این نسخه فقط از انتخاب تکی پشتیبانی می‌کند؛ انتخاب چندتایی در نسخه‌های بعدی ارائه می‌شود",
+    "assetTypes": {
+      "image": "تصویر",
+      "video": "ویدیو",
+      "audio": "صدا",
+      "document": "سند",
+      "file": "فایل"
+    }
+  },
+  "mediaPicker": {
+    "title": "انتخاب دارایی رسانه",
+    "searchPlaceholder": "جستجوی نام دارایی...",
+    "noAssets": "کتابخانه رسانه خالی است",
+    "empty": "دارایی مطابقی یافت نشد",
+    "noPermission": "دسترسی به کتابخانه رسانه مجاز نیست (مجوز asset:read لازم است)",
+    "loadFailed": "بارگذاری دارایی‌های رسانه ناموفق بود",
+    "selectedCount": "{count} مورد انتخاب شده"
   },
   "users": {
     "title": "User Management",

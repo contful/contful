@@ -265,7 +265,14 @@
     "searchEntries": "Buscar entradas...",
     "noMatch": "Nenhum resultado encontrado",
     "selectedEntries": "Entradas selecionadas",
-    "relationHint": "Escolha as entradas para vincular"
+    "relationHint": "Escolha as entradas para vincular",
+    "mediaMultiple": "Mídia múltipla",
+    "mediaMultipleHint": "A seleção múltipla entrará em vigor em uma versão futura; a configuração é salva, mas por enquanto só é permitido um recurso",
+    "mediaAssetTypes": "Tipos de recurso permitidos",
+    "mediaAssetTypesHint": "Deixe desmarcado para permitir todos os tipos",
+    "mediaMaxCount": "Quantidade máxima",
+    "mediaMaxCountPlaceholder": "Aplica-se apenas à seleção múltipla",
+    "mediaMaxCountHint": "Aplica-se apenas à seleção múltipla; fixo em 1 nesta versão"
   },
   "fieldTypes": {
     "text": "Single-line Text",
@@ -392,6 +399,30 @@
     "allFiles": "All Files",
     "selectFolder": "Upload to",
     "noFolder": "Root"
+  },
+  "mediaInput": {
+    "select": "Selecionar recurso",
+    "change": "Alterar recurso",
+    "remove": "Remover",
+    "empty": "Nenhum recurso selecionado",
+    "assetDeleted": "Recurso excluído",
+    "notSupportedMultiple": "Esta versão suporta apenas seleção única; a seleção múltipla chegará em versões futuras",
+    "assetTypes": {
+      "image": "Imagem",
+      "video": "Vídeo",
+      "audio": "Áudio",
+      "document": "Documento",
+      "file": "Arquivo"
+    }
+  },
+  "mediaPicker": {
+    "title": "Selecionar recurso de mídia",
+    "searchPlaceholder": "Pesquisar nome do recurso...",
+    "noAssets": "Nenhum recurso na biblioteca de mídia",
+    "empty": "Nenhum recurso correspondente",
+    "noPermission": "Sem acesso à biblioteca de mídia (permissão asset:read necessária)",
+    "loadFailed": "Falha ao carregar os recursos de mídia",
+    "selectedCount": "{count} selecionados"
   },
   "users": {
     "title": "User Management",
