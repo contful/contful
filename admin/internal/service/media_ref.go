@@ -3,7 +3,9 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/contful/contful/admin/internal/model"
@@ -255,4 +257,283 @@ func populateKindOf(fieldType string) string {
 		return "media"
 	}
 	return ""
+}
+
+// ============ 写侧：media 值校验 + 归一化（v1.8.0 / T02） ============
+
+// maxMediaAssetsP0 P0 单选的硬上限：数组长度 ≤ 1（共享知识第 16 条）。
+//
+// 为什么 P0 必须硬限：GraphQL 侧 `mapFieldType` 返回的是**单对象** AssetType，
+// 写入 2 个 id 会让投递侧静默只给第一个（静默丢数据）。P1 打开多选时只改这一处判据
+// + `mapFieldType` 签名，数据结构（数组）不变。
+const maxMediaAssetsP0 = 1
+
+// validateMediaValue 校验并**归一化** media 字段值。
+//
+// 返回归一化后的落库对象（`{"asset_ids":[…]}`），调用方直接用它覆盖 entryValue.Value；
+// 返回 (nil, nil) 表示「清空」，不落空对象。任何一条规则不满足 → *FieldValueError
+// （handler 映射 400，F8；文案自带字段名，US4）。
+//
+// 规则表（8 条，顺序即检查顺序，逐条对应设计文档 §3.1）：
+//
+//  1. rawValue == nil → 清空（允许）
+//  2. 必须是对象（字符串 / 数字 / 裸数组一律 400）
+//  3. asset_ids 缺省或 null → 空数组（允许）；存在则必须是字符串数组
+//  4. 每个元素必须是合法 uuid
+//  5. 数量上限：去重后 len > 1 → 400（P0 硬编码 1；config.media.multiple=true 也显式拒绝）
+//  6. 存在性 + 站点隔离：assetRepo.GetByIDsAndSite（唯一入口，1 条 SQL）
+//  7. config.media.asset_types 白名单
+//  8. 归一化：去重保序 → `{"asset_ids":[…]}`
+func (s *EntryService) validateMediaValue(ctx context.Context, siteID uuid.UUID, field model.Field, rawValue interface{}) (map[string]interface{}, error) {
+	cfg := mediaConfigOf(field)
+
+	// 规则 1–5（纯函数，可表驱动单测）
+	ids, err := parseMediaRawValue(field.Name, cfg, rawValue)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil // 规则 1 / 规则 8：清空
+	}
+
+	// 规则 6/7 需要查库。assetRepo 未注入属装配缺陷（不是用户输入问题）→ 返回普通 error（500）。
+	if s == nil || s.assetRepo == nil {
+		return nil, fmt.Errorf("field %s: media validation is unavailable (asset repository not configured)", field.Name)
+	}
+
+	// 规则 6：存在性 + 站点隔离 —— 唯一入口 GetByIDsAndSite（id IN ? AND site_id = ? AND deleted_time IS NULL）
+	assets, err := s.assetRepo.GetByIDsAndSite(ctx, siteID, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	// 规则 6/7：按 asset_ids 顺序逐个判定（报错指向第一个有问题的 id）
+	if err := checkMediaAssets(field.Name, cfg, ids, assets); err != nil {
+		return nil, err
+	}
+
+	// 规则 8：归一化落库形态
+	return mediaValueOf(ids), nil
+}
+
+// parseMediaRawValue 规则 1–5：把请求里的 media 值解析成**去重保序**的 asset id 序列。
+//
+// 返回 (nil, nil) 表示清空（nil / asset_ids 缺省或 null / 空数组）。
+// 纯函数（不碰 DB）；存在性与类型白名单由 checkMediaAssets 负责（规则 6/7）。
+func parseMediaRawValue(fieldName string, cfg MediaConfig, rawValue interface{}) ([]uuid.UUID, error) {
+	// 规则 1：null → 清空
+	if rawValue == nil {
+		return nil, nil
+	}
+
+	// 规则 2：必须是对象（字符串 / 数字 / 裸数组一律 400）
+	obj, ok := rawValue.(map[string]interface{})
+	if !ok {
+		return nil, newFieldValueError(fieldName, "media value must be an object with asset_ids")
+	}
+
+	// 规则 3：asset_ids 缺省或 null → 空数组；否则必须是字符串数组
+	rawIDs, hasIDs := obj["asset_ids"]
+	if !hasIDs || rawIDs == nil {
+		return nil, nil
+	}
+
+	var arr []interface{}
+	switch v := rawIDs.(type) {
+	case []interface{}:
+		arr = v
+	case []string:
+		// Go 侧直接构造的值（内部调用 / 测试）；JSON 解码路径恒为 []interface{}
+		arr = make([]interface{}, 0, len(v))
+		for _, s := range v {
+			arr = append(arr, s)
+		}
+	default:
+		return nil, newFieldValueError(fieldName, "asset_ids must be an array of strings")
+	}
+
+	// 规则 4：每个元素必须是字符串且能 uuid.Parse
+	ids := make([]uuid.UUID, 0, len(arr))
+	for i, item := range arr {
+		str, ok := item.(string)
+		if !ok {
+			return nil, newFieldValueError(fieldName, "asset_ids must be an array of strings")
+		}
+		id, err := uuid.Parse(strings.TrimSpace(str))
+		if err != nil {
+			return nil, newFieldValueError(fieldName, fmt.Sprintf("asset_ids[%d] is not a valid uuid", i))
+		}
+		ids = append(ids, id)
+	}
+
+	// 规则 5：数量上限（去重后判定，重复 id 不算多选）
+	ids = dedupeUUIDs(ids)
+	if len(ids) > maxMediaAssetsP0 {
+		if cfg.Multiple {
+			// 配置里 multiple=true（历史 / API 直写）：P0 显式拒绝，优于静默截断
+			return nil, newFieldValueError(fieldName, "multi-select media is not supported yet (v1.8.0)")
+		}
+		return nil, newFieldValueError(fieldName,
+			fmt.Sprintf("media single select only accepts 1 asset, got %d", len(ids)))
+	}
+
+	return ids, nil
+}
+
+// checkMediaAssets 规则 6/7：存在性 + 站点隔离 + 资源类型白名单（纯函数）。
+//
+// assets 是 GetByIDsAndSite 的结果（**已**强制 site_id = ? AND deleted_time IS NULL），
+// 所以「查不到」等价于「不存在 / 跨站 / 已软删」，统一同一文案（不泄露存在性）。
+// ids 顺序 = asset_ids 写入顺序，返回第一个有问题的 id。
+func checkMediaAssets(fieldName string, cfg MediaConfig, ids []uuid.UUID, assets []model.Asset) error {
+	if len(ids) == 0 {
+		return nil
+	}
+
+	byID := make(map[uuid.UUID]model.Asset, len(assets))
+	for _, a := range assets {
+		byID[a.ID] = a
+	}
+
+	allowed := make(map[string]struct{}, len(cfg.AssetTypes))
+	for _, t := range cfg.AssetTypes {
+		allowed[t] = struct{}{}
+	}
+
+	for _, id := range ids {
+		asset, ok := byID[id]
+		if !ok {
+			// 规则 6
+			return newFieldValueError(fieldName, fmt.Sprintf("asset %s not found in this site", id))
+		}
+		if len(allowed) == 0 {
+			continue // 未配白名单 = 不限类型
+		}
+		assetType := string(asset.Type)
+		if _, ok := allowed[assetType]; !ok {
+			// 规则 7
+			return newFieldValueError(fieldName, fmt.Sprintf(
+				"asset %s type '%s' is not allowed, allowed: %v", id, assetType, cfg.AssetTypes))
+		}
+	}
+
+	return nil
+}
+
+// mediaValueOf 规则 8：归一化落库对象（去重保序，顺序 = asset_ids 写入顺序）。
+// 空序列返回 nil（不落空对象）。
+func mediaValueOf(ids []uuid.UUID) map[string]interface{} {
+	ids = dedupeUUIDs(ids)
+	if len(ids) == 0 {
+		return nil
+	}
+
+	arr := make([]interface{}, 0, len(ids))
+	for _, id := range ids {
+		arr = append(arr, id.String())
+	}
+	return map[string]interface{}{"asset_ids": arr}
+}
+
+// dedupeUUIDs 保序去重（保留第一次出现的位置，不改其余顺序）。
+func dedupeUUIDs(ids []uuid.UUID) []uuid.UUID {
+	if len(ids) < 2 {
+		return ids
+	}
+
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// ============ used_count 差值计算（口径的唯一实现点） ============
+//
+// 口径（共享知识第 20 条）：used_count = 引用该资源的 (entry, field) 对数
+// （同一字段内重复出现同一 asset id 只计 1）。
+
+// newValuesMediaDeltas 从「即将落库的新字段值」算出 asset → 引用次数。
+//
+// 为什么不能直接用 mediaDeltas：mediaDeltas 依赖 EntryValue.Field 判定字段类型，而新值
+// 路径的 EntryValue 没有（也不能）挂 Field —— CreateValues 是 GORM 关联保存，挂了会把
+// contful_fields 一起写库。因此这里用字段表补上类型判定，计数仍复用 mediaAssetCountsOf
+// （与 mediaDeltas 同一口径，不另写一份统计逻辑）。
+func newValuesMediaDeltas(fields []model.Field, values []model.EntryValue) map[uuid.UUID]int {
+	if len(values) == 0 {
+		return nil
+	}
+
+	fieldTypeByID := make(map[uuid.UUID]string, len(fields))
+	for _, f := range fields {
+		fieldTypeByID[f.ID] = f.FieldType
+	}
+
+	var out map[uuid.UUID]int
+	for _, ev := range values {
+		if fieldTypeByID[ev.FieldID] != "media" {
+			continue // 未登记的字段类型绝不进记账路径（共享知识第 17 条）
+		}
+		counts := mediaAssetCountsOf(ev.Value)
+		if len(counts) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[uuid.UUID]int, len(counts))
+		}
+		for id := range counts {
+			out[id]++
+		}
+	}
+	return out
+}
+
+// mediaDeltaDiff 计算 used_count 差值 = after − before（Update 用）。
+//
+// 结果为 0 的键直接剔除（值未变 → 不产生 UPDATE）；全为 0 返回 nil。
+func mediaDeltaDiff(before, after map[uuid.UUID]int) map[uuid.UUID]int {
+	if len(before) == 0 && len(after) == 0 {
+		return nil
+	}
+
+	out := make(map[uuid.UUID]int, len(before)+len(after))
+	for id, n := range after {
+		out[id] += n
+	}
+	for id, n := range before {
+		out[id] -= n
+	}
+	for id, n := range out {
+		if n == 0 {
+			delete(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// negatedDeltas 取负（Delete / BatchDelete 用：条目消失 → 引用计数全部扣减）。
+// 全为 0 返回 nil（AdjustUsedCounts 对空 map 直接跳过）。
+func negatedDeltas(counts map[uuid.UUID]int) map[uuid.UUID]int {
+	if len(counts) == 0 {
+		return nil
+	}
+
+	out := make(map[uuid.UUID]int, len(counts))
+	for id, n := range counts {
+		if n != 0 {
+			out[id] = -n
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

@@ -455,6 +455,83 @@ func (r *EntryRepository) WithTransaction(fn func(repo *EntryRepository) error) 
 	})
 }
 
+// Tx 暴露当前仓储持有的 *gorm.DB（在 WithTransaction 的回调里即事务 tx）。
+//
+// v1.8.0 U1：条目写入与 asset 的 used_count 记账必须落在同一个事务里，而 tx 只由
+// WithTransaction 的回调暴露 —— 因此把 tx 外露给 service，交给
+// AssetRepository.WithTx(tx) 复用同一连接。**不要**在事务外调用（会退化为非事务写）。
+func (r *EntryRepository) Tx() *gorm.DB {
+	return r.db
+}
+
+// ============ media 引用（used_count 记账） ============
+
+// mediaAssetRefRow media 引用计数的扫描行
+type mediaAssetRefRow struct {
+	AssetID  string `gorm:"column:asset_id"`
+	RefCount int    `gorm:"column:ref_count"`
+}
+
+// mediaAssetRefsSQL 批量取一批条目的全部 media 引用（asset_id → 引用该资源的 (entry, field) 对数）。
+//
+// 口径（共享知识第 20 条）：used_count = 引用该资源的 **(entry, field) 对数**，同一字段内
+// 重复出现的同一 id 只计 1 —— 所以是 COUNT(DISTINCT …) 而不是 COUNT(*)：
+// 用 entry_id::text || ':' || field_id::text 拼成文本再去重（PG 里最直白的「行去重」写法，
+// 不依赖 row 构造器做 DISTINCT 参数的行为差异）。
+//
+// ⚠️ 必须带 f.field_type = 'media'（共享知识第 17 条）：别的字段类型里合法出现的 UUID
+// 绝不能被当成引用去扣减 used_count。
+//
+// CASE + jsonb_typeof 保证 jsonb_array_elements_text 只会拿到数组（脏数据不报错、不中断删除）。
+// 只认主路径形态 {"asset_ids":[…]}（写侧已归一化），带壳历史形态不计账。
+const mediaAssetRefsSQL = `
+	SELECT aid.a AS asset_id,
+	       COUNT(DISTINCT (mv.entry_id::text || ':' || mv.field_id::text)) AS ref_count
+	FROM (
+		SELECT ev.entry_id,
+		       ev.field_id,
+		       CASE WHEN jsonb_typeof(ev.value->'asset_ids') = 'array'
+		            THEN ev.value->'asset_ids'
+		            ELSE '[]'::jsonb END AS asset_ids
+		FROM contful_entry_values ev
+		JOIN contful_fields f ON f.id = ev.field_id AND f.field_type = 'media'
+		WHERE ev.entry_id IN ?
+	) mv
+	JOIN LATERAL jsonb_array_elements_text(mv.asset_ids) AS aid(a) ON TRUE
+	WHERE aid.a ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+	GROUP BY aid.a`
+
+// MediaAssetRefsByEntryIDs 取一批条目的全部 media 引用（asset_id → 引用次数）。
+//
+// 供「删条目 / 批量删条目」时一次性扣减 used_count，避免逐条 GetByIDWithValues（1 条 SQL）。
+// 返回值用于 negatedDeltas → assetRepo.AdjustUsedCounts（与删除同一事务）。
+func (r *EntryRepository) MediaAssetRefsByEntryIDs(ctx context.Context, entryIDs []uuid.UUID) (map[uuid.UUID]int, error) {
+	if len(entryIDs) == 0 {
+		return nil, nil
+	}
+
+	var rows []mediaAssetRefRow
+	if err := r.db.WithContext(ctx).Raw(mediaAssetRefsSQL, entryIDs).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	var out map[uuid.UUID]int
+	for _, row := range rows {
+		id, err := uuid.Parse(row.AssetID)
+		if err != nil {
+			continue // SQL 已用正则过滤，这里只是兜底
+		}
+		if row.RefCount <= 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[uuid.UUID]int, len(rows))
+		}
+		out[id] += row.RefCount
+	}
+	return out, nil
+}
+
 // ============ 排期相关查询 ============
 
 // FindDuePublish 查找到期待发布的条目

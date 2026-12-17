@@ -731,6 +731,9 @@ func (h *EntryHandler) handleError(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrPopulateTooManyRefs):
 		// AC9：populate 的 ref 总数超限 → 400，文案自带 "max 200"（不静默截断）
 		middleware.BadRequest(c, err.Error())
+	case errors.Is(err, service.ErrInvalidFieldValue):
+		// F8：字段值非法一律 400（media 的 8 条规则 + relation 的既有校验，文案自带字段名）
+		middleware.BadRequest(c, err.Error())
 	case errors.Is(err, service.ErrEntryReferenced):
 		var refErr *service.ReferencedError
 		if errors.As(err, &refErr) {
