@@ -52,7 +52,19 @@ func (s *APITokenService) GenerateToken() (fullToken string, tokenHash string, p
 }
 
 // Create 创建 API Token
+//
+// scopes（v1.9）：未传（nil）→ 落最小权限 ["read"]；空数组 / 含未知值 → 返回
+// model 层的 scope 错误（上层 handler 映射 400），不静默丢弃也不默认放开。
 func (s *APITokenService) Create(ctx context.Context, siteID, userID uuid.UUID, req *model.APITokenCreate) (*model.APIToken, string, error) {
+	scopes, err := model.NormalizeScopes(req.Scopes)
+	if err != nil {
+		return nil, "", err
+	}
+	if scopes == nil {
+		// 缺省：最小权限默认（见 arch §3.2 / D3）
+		scopes = []string{model.ScopeRead}
+	}
+
 	fullToken, tokenHash, prefix, err := s.GenerateToken()
 	if err != nil {
 		return nil, "", err
@@ -74,6 +86,7 @@ func (s *APITokenService) Create(ctx context.Context, siteID, userID uuid.UUID, 
 		EncryptedToken: encryptedToken,
 		Status:         model.TokenStatusActive,
 		CreatedBy:      &userID,
+		Scopes:         model.StringArray(scopes),
 	}
 
 	token.ExpiresTime = nil
@@ -114,10 +127,25 @@ func (s *APITokenService) List(ctx context.Context, siteID uuid.UUID, filter *mo
 }
 
 // Update 更新 Token
+//
+// scopes（v1.9）：req.Scopes == nil（未传）→ 保持原值不动；
+// 传了就必须是合法非空集合（[] → 400，未知值 → 400）。
 func (s *APITokenService) Update(ctx context.Context, id uuid.UUID, req *model.APITokenUpdate) (*model.APIToken, error) {
 	token, err := s.tokenRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+
+	if req.Scopes != nil {
+		scopes, serr := model.NormalizeScopes(*req.Scopes)
+		if serr != nil {
+			return nil, serr
+		}
+		if scopes == nil {
+			// 指针非 nil 但内容为 nil 切片：与 [] 同义，按空集合拒绝
+			return nil, model.ErrEmptyScopes
+		}
+		token.Scopes = model.StringArray(scopes)
 	}
 
 	if req.Name != nil {

@@ -81,6 +81,7 @@ func (s *APITokenService) ValidateToken(ctx context.Context, rawToken string) (*
 		TokenID:   token.ID,
 		SiteID:    token.SiteID,
 		Name:      token.Name,
+		Scopes:    []string(token.Scopes),
 		ExpiresAt: expiresAt,
 	}, nil
 }
