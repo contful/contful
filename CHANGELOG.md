@@ -5,6 +5,120 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.9.2] - 2026-12-17
+
+> 本版本是 **v1.9.1 的四项遗留缺陷收口**（A1–A4）：审计行签名 / 文件夹递归删除 / 资源读写站点归属 / Console 409 明细。
+> **无新功能、零 DDL、零表结构变更、零 openapi / cli 改动** —— 全部落在 `admin` 与 `console`。
+
+### ⚠️ 行为变化（升级前必读）
+
+1. **`contful_audit_logs.data_signature` 开始有值**（v1.9.0 起就列为 Known Issue）。
+   新写入的审计行会带上 `HMAC-SHA256` 十六进制签名（64 字符；`crypto_mode=sm` 时是 `HMAC-SM3`，
+   见行为变化 6）；**历史行的 `data_signature` 仍为空**，
+   且**不会回填** —— 审计表有防篡改 `BEFORE UPDATE` 触发器（`prevent_audit_logs_update`），任何 `UPDATE` 都会抛异常。
+   → `/integrity/verify?entity=audit_log` 对**老行**仍返回 `{"valid": null, "reason": "not_signed"}`（预期行为，不是错误）；
+   对**新行**返回 `{"valid": true}`。
+2. **签名密钥必须按 hex 提供**（config 中心的 `audit.signing_key` 本来就是 hex，形态未变）。写侧以前把 hex **字符串本身**
+   当 HMAC key 用，现在与读侧 `service.NewIntegrityService` 对齐 —— 按 `hex.DecodeString` 取 **32 字节原像**。
+   不是「合法 32 字节 hex」时退回原文（兼容把原始密钥直接塞进 context 的调用方）。
+3. **`GET /assets/:id` 与 `PUT /assets/:id` 需要 `X-Site-ID`，且只认本站资源**：
+   缺站点 → `401 unauthorized`；跨站 / 不存在 / 已软删 → `404`（**同一响应**，不泄露存在性）。
+   `PUT /assets/:id` 的错误映射也修正为 `404 / 409 / 500`（此前一律 500）。
+   → 自研脚本里「不带 `X-Site-ID` 直接 GET/PUT 资源」的调用会开始 401/404。
+4. **`DELETE /assets/folders/:id` 真的递归删除任意深度**：此前只删一层子文件夹 + 直属资源，
+   孙级及更深的子文件夹与其中的资源会**残留**（孤儿数据）。现在整棵树在同一事务里软删。
+   → 以前「删了根目录却还能看到孙级资源」的历史残留数据**不会自动清理**，需要手工处理。
+5. **`GET /assets/:id` 的 404 文案由「资源不存在」改为 `asset not found`**（v1.9.2 QA L4）：
+   该接口的错误现在统一走 `handleAssetError`，与 `DELETE /assets/:id` / `PUT /assets/:id`
+   等 Delete 系列**同一响应**（跨站 / 不存在 / 已软删同一个 404 + 同一个 msg，不泄露存在性）。
+   → 依赖旧中文文案做字符串匹配的自研脚本/前端需要改；**Console 中文界面下这两条提示会显示英文**
+   （`asset not found`）—— Console 直接展示后端 msg，未做前端二次翻译。
+6. **`crypto_mode=sm`（国密）下审计验签改用 HMAC-SM3**（v1.9.2 QA H1）：写侧一直按注入的
+   `crypto.Hasher` 算 HMAC-SM3，但读侧 `/integrity/verify` 把算法硬编码成 `HMAC-SHA256`。
+   A1 修好（签名真的落库）之后，国密模式下**合法行**会被判 `signature_invalid`（v1.9.1 因为
+   `data_signature` 恒为空是 `not_signed`，反而没有假阳性）。现在验签算法跟 `crypto_mode` 走，
+   返回体里的 `alg` 在国密模式下是 `HMAC-SM3`。**rsa 模式逐字节不变**。
+
+### Fixed
+
+- **A1 · `contful_audit_logs.data_signature` 恒为空**：根因是 GORM callback 的表名判定写的是**逻辑名**
+  `"audit_logs"`，而 `scope.Statement.Table` 的实际值是 model 的 `TableName()` = **`"contful_audit_logs"`**
+  （`Statement.Parse` 里 `stmt.Table = stmt.Schema.Table`）→ 回调永远提前 return。
+  同源的 `signBusiness`（`"system_users"` / `"schemas"`）一并修：表名判定抽成
+  `shouldSignAudit(table)` / `businessEntityOf(table)`，表名取自 `model.*.TableName()` 不硬编码；
+  `entityType` 仍是**逻辑名**（`system_users` / `schemas`）—— 与 `UserService.VerifyUser` /
+  `SchemaService.VerifySchema` 用的 entity 名一致（`/integrity/verify` 只认 `entry` / `asset` /
+  `audit_log`，不认 `system_users` / `schemas`，那两个走各自的 `/users/:id/verify`、`/content/schemas/:id/verify`）。
+  同时对齐了写侧与验签侧的三处口径分歧（此前被「恒为空」掩盖）：
+  payload（写侧 `action=…&level=…` vs 读侧 JSON map）→ 统一为 `audit.CanonicalAuditPayload`（唯一事实源，
+  输出与 v1.9.1 的 `service.buildAuditCanonicalPayload` **逐字节一致**）；
+  HMAC key（hex 字符串 vs 32 字节原像）→ 见行为变化 2；
+  签名覆盖的 `id` / `created_time`（回调时还是零值）→ 回调内补值并 `SetColumn` 写回，与落库值一致。
+  **`created_time` 在规范 payload 里统一 `.UTC()`**（QA M2）：`json.Marshal(time.Time)` 输出带时区偏移的
+  RFC3339Nano，同一个瞬间在不同 TZ 的节点上是两个不同的串 —— 写侧与 `/integrity/verify` 落在不同 TZ
+  的 pod 上时会假失败。写侧补值也改为 `time.Now().UTC().Truncate(time.Microsecond)`（时区不再敏感，
+  精度仍须对齐 timestamptz 的微秒）。
+- **A2 · `DeleteFolder` 只递归一层子文件夹**：改用**递归 CTE**（`folder_tree`，与 `CountReferencedInFolder`
+  同一形状、同一站点继承），两条 `UPDATE`（先树内资源、再文件夹树）在**同一事务**里软删。
+  v1.9.1 的「拦得比删得深」（U5 / N-1）错位随之消失。
+  资源侧 `UPDATE` 另带 `site_id = ?`（QA L6，与 `CountReferencedInFolder` 的 `a.site_id = ?` 同口径）——
+  `folder_id` 指向本树但自身属于别站的脏数据不会被误删；`DeleteFolder` 因此多一个 `siteID` 入参
+  （对称 `CountReferencedInFolder(ctx, siteID, folderID)`）。
+- **H1 · `crypto_mode=sm` 下审计验签假阳性**：`IntegrityService` 新增 `hasher crypto.Hasher`
+  （`NewIntegrityService` 按 `alg` 注入：`HMAC-SM3` → `*crypto.SM3Hasher`；其余 → nil 回退 SHA-256），
+  `VerifyAuditLog` / `SignAuditLog` 走 `hmac()`（nil ⇒ 标准库 SHA-256，rsa 模式**逐字节不变**）；
+  新增 `service.IntegrityAlgForCryptoMode` + `service.AlgHMACSM3` / `AlgHMACSHA256` 常量；
+  `handler/integrity.go` 的 alg 改由 `integrityAlg()` 按 `crypto_mode` 决定（不再硬编码）；
+  `main.go` 把 `audit.WithHasher` 的注入与 `DataSigner` **解耦**（只要 `GetCryptoProvider()` 可用就注入），
+  与读侧 `integrityAlg()` 的判定条件严格对齐 —— 否则「Provider 不可用」那一档又会写读不一致。
+- **A3 · `GET /assets/:id` 与 `PUT /assets/:id` 无站点归属校验**（F9 同源）：
+  `service.Get/Update` 增加 `siteID` 入参并统一经 `getAssetInSite` → `assetRepo.GetByIDsAndSite`
+  （强制站点隔离 + 软删过滤）；handler 先 `getSiteID(c)`（缺 → 401），错误一律走 `handleAssetError`。
+- **A4 · Console 删除资源撞 409 看不到 `data.blocked`**：`media/List.vue` 的删除 catch 现在先
+  `extractBlocked(error)`（`src/utils/asset-blocked.ts`，纯函数）—— 资源形态列出
+  「哪条资源 / 被引用几处」，文件夹形态给数量提示；解析不出来才回落通用 `showError`。
+  9 个 locale 补 4 个文案键（`media.blockedTitle` / `blockedTip` / `blockedRefCount` / `blockedFolderTip`）。
+
+### Added
+
+- `admin/internal/audit`：`shouldSignAudit` / `businessEntityOf` / `CanonicalAuditPayload` / `SignAuditRow` /
+  `applyAuditIdentity`（纯函数，可脱离 DB 单测）；`EntitySystemUsers` / `EntitySchemas` 常量。
+- `admin/internal/service`：`AssetService.getAssetInSite`（单资源读写共用的唯一取数入口）；
+  `IntegrityService.hasher` / `hmac()`、`AlgHMACSHA256` / `AlgHMACSM3` 常量、
+  `IntegrityAlgForCryptoMode(cryptoMode)`；`handler/integrity.go` 的 `integrityAlg()`。
+- `console/src/utils/asset-blocked.ts`（`extractBlocked` / `BlockedInfo` / `BlockedRef`）+
+  门禁 `console/scripts/check-blocked-logic.mjs`（`npm run blocked:check`，24 条断言，纯 node + 既有 tsc）。
+
+### Known Issues（本版新增/遗留）
+
+- **`entry` / `asset` 的 `data_signature` 仍固定 HMAC-SHA256**（既有，**写读自洽、不是假阳性**）：
+  H1 只把 `audit_log` 的验签算法打通到 `crypto_mode`。`SignEntry` / `SignAsset` 走 `s.sign()`、
+  `VerifyEntry` / `VerifyAsset` 走 `s.verify()`，两者都按存储 JSON 里的 `alg` 分派且默认分支是
+  SHA-256 —— 所以在国密模式下它们照旧是 SHA-256（不是国密），但**能验过**。
+  要对齐需要同时改 `s.sign()` / `s.verify()` 的分派与 `handler/entry.go`、`service/asset.go` 的 alg 入参，
+  属单独一票（会波及既有条目的验签结论）。
+- **`DefaultSigner.Algorithm()` 在国密模式下报 `HMAC-SHA256`**（既有，纯标签问题）：`auditHasher`
+  传的是 `*crypto.provider`（内嵌 `Hasher`），而 `Algorithm()` 的 `switch h.(type) case *crypto.SM3Hasher`
+  对这种包一层的值不命中。**实际算的仍是 SM3**，只是标签/启动日志说 SHA-256。仅影响可读性。
+- **`PUT /assets/:id` 未校验 `folder_id` 的站点归属**（既有）：`asset.FolderID = req.FolderID` 直接落地，
+  可以把本站资源挂到别的站点的文件夹上（`POST /assets` 上传时同理）。资源本身的读写已受 A3 保护，
+  但 folder 一侧仍是缺口，建议后续单独一票。
+- **`draft_autosave_interval` 清空不可表达**（遗留，用户待定，本版不动）。
+- 其余 v1.9.1 遗留项（MCP 工具集启动期快照、MCP 无删除能力、`upload_asset` 仅本地绝对路径）不变。
+
+### Migration
+
+1. **无新 DDL**（v1.9.0 的 `psql -f db/upgrade_v1.9.0_token_scopes.sql` 前提仍不变）。
+2. **直接替换二进制**（admin / console），无中间步骤。
+3. **审计签名不会回填历史行**（见行为变化 1）；要「老行也有签名」只能导出后重算，属独立方案。
+4. **自研脚本自查**：是否不带 `X-Site-ID` 调 `GET/PUT /assets/:id`（行为变化 3）；
+   是否依赖「删文件夹后孙级资源还在」（行为变化 4）；是否按旧文案「资源不存在」匹配
+   `GET /assets/:id` 的 404（行为变化 5）。
+5. **国密部署**：`crypto_mode=sm` 下新写入的审计行是 HMAC-SM3 签名，`/integrity/verify` 的
+   `alg` 字段随之返回 `HMAC-SM3`（行为变化 6）。切换过 `crypto_mode` 的实例注意：**切换前**
+   写的审计行是按旧算法签的，切换后验签会 `signature_invalid` —— 换模式后建议不做历史行验签，
+   或按需重算（不回填，理由同行为变化 1）。
+
 ## [1.9.1] - 2026-12-18
 
 > 本版本是 **v1.9.0 的缺陷收口**：把 `[1.9.0]` 的 Known Issues 里的 4 条（`expires_in_days` 空操作 /

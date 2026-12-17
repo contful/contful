@@ -5,6 +5,7 @@ package handler
 import (
 	"context"
 
+	"github.com/contful/contful/admin/internal/config"
 	"github.com/contful/contful/admin/internal/middleware"
 	"github.com/contful/contful/admin/internal/repository"
 	"github.com/contful/contful/admin/internal/service"
@@ -44,6 +45,26 @@ func (h *IntegrityHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	}
 }
 
+// integrityAlg 验签算法名 —— 必须与写侧（GORM 回调注入的 crypto.Hasher）一致。
+//
+// v1.9.2（H1）：v1.9.1 这里把 alg 硬编码成 "HMAC-SHA256"。crypto_mode=sm 时写侧按
+// 注入的 Hasher 算 HMAC-SM3，读侧却按 SHA-256 复算 → 国密模式下**合法行**被判
+// signature_invalid（v1.9.1 因为 data_signature 恒为空反而是 not_signed，属 A1 修好后
+// 暴露出来的假阳性）。
+//
+// 判定条件与 main.go 注入 audit.WithHasher 的条件严格对齐：只有 GetCryptoProvider()
+// 可用时才注入 Hasher（Provider 不可用 → 写侧回退 SHA-256），读侧必须同样回退。
+func integrityAlg() string {
+	if config.GetCryptoProvider() == nil {
+		return service.AlgHMACSHA256
+	}
+	cfg := config.Get()
+	if cfg == nil {
+		return service.AlgHMACSHA256
+	}
+	return service.IntegrityAlgForCryptoMode(cfg.Security.CryptoMode)
+}
+
 // VerifyRequest 单条验签请求
 type VerifyRequest struct {
 	Entity string `json:"entity" form:"entity" binding:"required"` // entry / asset / audit_log
@@ -59,10 +80,11 @@ func (h *IntegrityHandler) Verify(c *gin.Context) {
 	}
 
 	// 从 config 中心读取签名密钥
-	var signingKey, alg string
+	var signingKey string
+	// 算法跟 crypto_mode 走（sm → HMAC-SM3），不能写死 —— 见 integrityAlg
+	alg := integrityAlg()
 	if h.configService != nil {
 		signingKey, _ = h.configService.GetAuditSigningKey()
-		alg = "HMAC-SHA256" // 默认算法
 	}
 
 	entity := c.Query("entity")
@@ -197,10 +219,11 @@ func (h *IntegrityHandler) BatchVerify(c *gin.Context) {
 	}
 
 	// 读取签名密钥
-	var signingKey, alg string
+	var signingKey string
+	// 算法跟 crypto_mode 走（sm → HMAC-SM3），不能写死 —— 见 integrityAlg
+	alg := integrityAlg()
 	if h.configService != nil {
 		signingKey, _ = h.configService.GetAuditSigningKey()
-		alg = "HMAC-SHA256" // 默认算法
 	}
 
 	intSvc, _ := service.NewIntegrityService(siteID, signingKey, alg)

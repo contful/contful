@@ -270,25 +270,44 @@ func (h *AssetHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, model.NewSuccessResponse(result))
 }
 
-// Get 获取资源
+// Get 获取资源（v1.9.2 A3：站点归属校验 + 统一错误映射）
+//
+// F9 同源：v1.9.1 之前没有 getSiteID(c)，assetService.Get 也只按 id 查 → 跨站可读。
+// 现在跨站 / 不存在 / 已软删一律 404 且**同一响应**（handleAssetError → ErrAssetNotFound）。
 func (h *AssetHandler) Get(c *gin.Context) {
+	siteID, err := getSiteID(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
+		return
+	}
+
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, "无效的资源 ID"))
 		return
 	}
 
-	asset, err := h.assetService.Get(c.Request.Context(), id)
+	asset, err := h.assetService.Get(c.Request.Context(), siteID, id)
 	if err != nil {
-		c.JSON(http.StatusNotFound, model.NewErrorResponse(model.CodeNotFound, "资源不存在"))
+		h.handleAssetError(c, err) // 404（不存在 / 跨站 / 软删）/ 500
 		return
 	}
 
 	c.JSON(http.StatusOK, model.NewSuccessResponse(asset.ToResponse()))
 }
 
-// Update 更新资源
+// Update 更新资源（v1.9.2 A3：站点归属校验 + 统一错误映射）
+//
+// v1.9.1 之前：没有 getSiteID(c)、service.Update 只按 id 查（跨站可改），
+// 且这里把**所有** error 一律当 500 —— service 现在会返回 ErrAssetNotFound，必须走
+// handleAssetError 才能正确映射 404（跨站 / 不存在）/ 409 / 500。
 func (h *AssetHandler) Update(c *gin.Context) {
+	siteID, err := getSiteID(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
+		return
+	}
+
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, model.NewErrorResponse(model.CodeBadRequest, "无效的资源 ID"))
@@ -301,9 +320,9 @@ func (h *AssetHandler) Update(c *gin.Context) {
 		return
 	}
 
-	asset, err := h.assetService.Update(c.Request.Context(), id, &req)
+	asset, err := h.assetService.Update(c.Request.Context(), siteID, id, &req)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, model.NewErrorResponse(model.CodeInternalError, err.Error()))
+		h.handleAssetError(c, err) // 404（不存在 / 跨站 / 软删）/ 500
 		return
 	}
 

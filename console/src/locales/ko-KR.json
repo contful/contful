@@ -400,7 +400,11 @@
     "folders": "Folders",
     "allFiles": "All Files",
     "selectFolder": "Upload to",
-    "noFolder": "Root"
+    "noFolder": "Root",
+    "blockedTitle": "삭제할 수 없습니다",
+    "blockedTip": "다음 에셋은 콘텐츠에서 참조되고 있어 삭제할 수 없습니다:",
+    "blockedRefCount": "참조 {count}건",
+    "blockedFolderTip": "이 폴더의 에셋 {count}개가 콘텐츠에서 참조되고 있어 삭제할 수 없습니다"
   },
   "mediaInput": {
     "select": "에셋 선택",

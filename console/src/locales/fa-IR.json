@@ -400,7 +400,11 @@
     "folders": "Folders",
     "allFiles": "All Files",
     "selectFolder": "Upload to",
-    "noFolder": "Root"
+    "noFolder": "Root",
+    "blockedTitle": "امکان حذف وجود ندارد",
+    "blockedTip": "رسانه‌های زیر هنوز در محتوا ارجاع داده شده‌اند و قابل حذف نیستند:",
+    "blockedRefCount": "{count} ارجاع",
+    "blockedFolderTip": "{count} رسانه در این پوشه هنوز در محتوا ارجاع داده شده‌اند و قابل حذف نیستند"
   },
   "mediaInput": {
     "select": "انتخاب دارایی",
