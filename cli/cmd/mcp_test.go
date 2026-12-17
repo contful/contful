@@ -118,3 +118,25 @@ func TestPublishEnabledEnvParsing(t *testing.T) {
 		}
 	}
 }
+
+// password 脱敏开关（v1.9.1 ③）：**默认开启**，只有 "0" 关闭（与 publish 闸相反的取向）。
+func TestRedactPasswordEnabledEnvParsing(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"1", true},
+		{" 1 ", true},
+		{"0", false},
+		{" 0 ", false},
+		{"", true},     // 未设置 → 默认开（fail-safe）
+		{"true", true}, // 宽松值按默认（开）处理，只有显式 "0" 才关
+		{"off", true},
+	}
+	for _, tc := range cases {
+		t.Setenv("CONTFUL_MCP_REDACT_PASSWORD", tc.value)
+		if got := redactPasswordEnabled(); got != tc.want {
+			t.Fatalf("CONTFUL_MCP_REDACT_PASSWORD=%q → %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}

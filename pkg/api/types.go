@@ -172,10 +172,15 @@ type EntryCreate struct {
 // EntryUpdate 更新条目请求（部分更新：nil = 不改）。
 //
 // Status 用 *string：新建条目必为 draft，跨到 published 需要 publish scope。
+//
+// ⚠️ Values **不能**带 omitempty（v1.9.1 ⑤）：空 map 与 nil 是两种不同语义 ——
+// `nil` → 序列化成 `"values": null` → 服务端视为「不动字段值」；
+// 非 nil 空 map → `"values": {}` → 服务端**清空该条目的全部字段值**。
+// 带 omitempty 会把 `{}` 整个键吞掉，「清空最后一个字段」就再也发不出去。
 type EntryUpdate struct {
 	Locale                 *string                `json:"locale,omitempty"`
 	Status                 *string                `json:"status,omitempty"`
-	Values                 map[string]interface{} `json:"values,omitempty"`
+	Values                 map[string]interface{} `json:"values"`
 	SEOTitle               *string                `json:"seo_title,omitempty"`
 	SEODescription         *string                `json:"seo_description,omitempty"`
 	SEOKeywords            []string               `json:"seo_keywords,omitempty"`

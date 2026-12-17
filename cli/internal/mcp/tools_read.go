@@ -62,7 +62,8 @@ func (s *Server) registerReadTools() {
 					"sort_order 取 asc|desc。populate 传 media/relation 字段名数组，会把这些字段展开到 _resolved 里"+
 					"（**最多 5 个字段名、只支持 1 跳**，传 \"author.name\" 这种带点路径会被拒绝）。"+
 					"**不会自动翻页**：一次只回一页，需要下一页请自己传 page。返回 {items,total,page,page_size}。"+
-					"注意：列表项的 values 可能为空，要看字段值请对具体条目用 get_entry。"),
+					"注意：列表项的 values 可能为空，要看字段值请对具体条目用 get_entry。"+
+					"字段类型为 password 的字段值一律显示为 \"***\"（脱敏）。"),
 			mcpgo.WithString("schema", mcpgo.Description("内容模型的 UUID 或 slug")),
 			mcpgo.WithString("status", mcpgo.Description("条目状态"),
 				mcpgo.Enum("draft", "published", "archived")),
@@ -91,7 +92,8 @@ func (s *Server) registerReadTools() {
 					"（最多 5 个字段名、1 跳），响应里会多出 `_resolved.<字段名>[]`，元素是资源/条目摘要"+
 					"（含 url / thumbnail_url / width / height / alt / title）——「看图对不对」就走这条路。"+
 					"⚠️ **`_resolved` 里的某个键可能根本不出现**：资源已被删除或不在本站点时该字段不出现"+
-					"（不是 null、不是空数组）；不传 populate 时 `_resolved` 整个键不出现。"),
+					"（不是 null、不是空数组）；不传 populate 时 `_resolved` 整个键不出现。"+
+					"字段类型为 password 的字段值一律显示为 \"***\"（脱敏后再返回给你）。"),
 			mcpgo.WithString("entry_id", mcpgo.Description("条目 UUID"), mcpgo.Required()),
 			mcpgo.WithArray("populate",
 				mcpgo.Description("要展开的 media/relation 字段名（最多 5 个，1 跳）"),
@@ -103,9 +105,12 @@ func (s *Server) registerReadTools() {
 	s.reg.Register(api.ScopeRead, ToolDef{
 		Tool: mcpgo.NewTool("get_entry_versions",
 			mcpgo.WithDescription(
-				"取条目的历史版本列表（每条含 version / values_snapshot / change_summary / created_time）。"+
-					"回看某次改动改了什么时用；**本工具不能回滚**到历史版本。"+
-					"注意 version 只在发布/取消发布时递增，纯内容编辑不会让它变。"),
+				"取条目的历史版本行（每条含 version / created_time / change_summary / created_by；"+
+					"`values_snapshot` 字段存在但**当前恒为空** —— admin 侧还没有代码写版本快照行）。"+
+					"⚠️ 该列表**当前恒为空数组**：要看「改了什么」请用 `get_entry` 的 `version_history`"+
+					"（发布流水，只在进入已发布态时追加）与 `updated_time`；**本工具不能回滚**到历史版本。"+
+					"version 在「内容更新（改了字段值 / seo / 排序权重 / locale）」以及「进入已发布态」时递增："+
+					"发布流水写在 `version_history` 里，纯内容编辑只涨 version 不写 `version_history`。"),
 			mcpgo.WithString("entry_id", mcpgo.Description("条目 UUID"), mcpgo.Required()),
 		),
 		Run: s.toolGetEntryVersions,
@@ -278,7 +283,15 @@ func (s *Server) toolListEntries(ctx context.Context, args Args) (any, error) {
 		}
 		query.SchemaID = id
 	}
-	return s.api.Entries.List(ctx, query)
+	resultPage, err := s.api.Entries.List(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	if resultPage != nil {
+		// v1.9.1 ③：password 字段（schema.field_type == "password"）不进 LLM 上下文
+		s.redactEntries(ctx, resultPage.Items)
+	}
+	return resultPage, nil
 }
 
 // validSortField 服务端只认这 4 个排序字段（admin repository/entry.go 的 validFields），
@@ -302,10 +315,22 @@ func (s *Server) toolGetEntry(ctx context.Context, args Args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.api.Entries.Get(ctx, entryID, populate)
+	entry, err := s.api.Entries.Get(ctx, entryID, populate)
+	if err != nil {
+		return nil, err
+	}
+	// v1.9.1 ③：password 字段（schema.field_type == "password"）不进 LLM 上下文
+	s.redactEntry(ctx, entry)
+	return entry, nil
 }
 
 // toolGetEntryVersions #5 get_entry_versions（P1）。
+//
+// ⚠️ values_snapshot **未脱敏**，原因：admin 侧目前没有任何代码写 contful_entry_versions
+// 行（repository 只有读，没有 CreateVersion 调用），所以该字段恒为空 → 当前无泄漏面。
+// TODO(v1.9.x)：一旦 admin 接上 CreateVersion（开始落 values_snapshot），必须在这里接
+// passwordRedactor —— 但版本行只有 entry_id、没有 schema_id，届时要么服务端补 schema_id，
+// 要么先 GET 一次条目拿 schema（多一次请求）。详见 doc/cli-mcp.zh-CN.md §6。
 func (s *Server) toolGetEntryVersions(ctx context.Context, args Args) (any, error) {
 	entryID, err := requireUUID(args, "entry_id")
 	if err != nil {

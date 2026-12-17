@@ -465,13 +465,31 @@ func (f *fakeAdmin) handleEntryUpdate(w http.ResponseWriter, r *http.Request, id
 		f.fail(w, http.StatusNotFound, 404, "entry not found: "+id)
 		return
 	}
-	if hasValues && len(values) > 0 {
-		// 全量替换（admin: `if len(req.Values) > 0 { DeleteValues; CreateValues }`）
-		entry.Values = values
-		f.lastValues = values
+	contentChanged := false
+	if hasValues {
+		// 全量替换：null 值 = 清空该字段（不落行）。**空 map 现在是合法请求**
+		// （v1.9.1 ⑤：`"values": {}` = 清空该条目的全部字段值；此前被 admin 的
+		// `if len(req.Values) > 0` 吞掉，所以「清空最后一个字段」不可表达）。
+		cleaned := make(map[string]any, len(values))
+		for k, v := range values {
+			if v == nil {
+				continue
+			}
+			cleaned[k] = v
+		}
+		entry.Values = cleaned
+		f.lastValues = cleaned
+		contentChanged = true
 	}
 	if title, ok := body["seo_title"].(string); ok {
-		entry.SEOTitle = title
+		if title != entry.SEOTitle {
+			entry.SEOTitle = title
+			contentChanged = true
+		}
+	}
+	// v1.9.1 ④：内容真的变了就 version++（照抄 admin 的 applyEntryContentFields 口径）
+	if contentChanged {
+		entry.Version++
 	}
 	copyEntry := *entry
 	f.mu.Unlock()

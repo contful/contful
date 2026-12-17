@@ -540,10 +540,14 @@ func (f *fakeAdmin) handleEntryItem(w http.ResponseWriter, r *http.Request, id s
 	case http.MethodGet:
 		writeData(w, http.StatusOK, entry)
 	case http.MethodPut:
-		// values 是**全量替换**（与 admin/internal/service/entry.go:266-273 一致）
-		if values, ok := body["values"]; ok {
-			if asMap, ok := values.(map[string]any); ok {
-				// 与 admin/service/entry.go:723-728 一致：value == nil → cleared → **不产生
+		// values 是**全量替换**（与 admin/internal/service/entry.go 一致）。
+		//
+		// v1.9.1 ⑤：`"values": {}`（非 nil 空 map）现在是**合法且有意义**的请求 ——
+		// 清空该条目的全部字段值；键缺失 / null 才是「不动字段值」。
+		contentChanged := false
+		if raw, present := body["values"]; present {
+			if asMap, ok := raw.(map[string]any); ok {
+				// 与 admin/service/entry.go 一致：value == nil → cleared → **不产生
 				// entry_values 行**，所以响应里这个 key 也就不存在（不是留一个 null）。
 				entry.Values = make(map[string]any, len(asMap))
 				for k, v := range asMap {
@@ -552,33 +556,68 @@ func (f *fakeAdmin) handleEntryItem(w http.ResponseWriter, r *http.Request, id s
 					}
 					entry.Values[k] = v
 				}
+				contentChanged = true
 			}
 		}
 		if _, ok := body["locale"]; ok {
-			entry.Locale = stringField(body, "locale")
+			if v := stringField(body, "locale"); v != entry.Locale {
+				entry.Locale = v
+				contentChanged = true
+			}
 		}
+		// 状态流转（与 admin 的 prepareEntryUpdate 同口径）：只有「进入 published」由发布副作用 +1，
+		// 其余状态流转（draft<->archived、取消发布）不动 version。
+		publishedByStatusTransition := false
 		if _, ok := body["status"]; ok {
-			entry.Status = stringField(body, "status")
+			next := stringField(body, "status")
+			if next != entry.Status {
+				if next == "published" {
+					entry.Version++
+					publishedByStatusTransition = true
+				}
+				entry.Status = next
+			}
 		}
 		if _, ok := body["seo_title"]; ok {
-			entry.SEOTitle = stringField(body, "seo_title")
+			if v := stringField(body, "seo_title"); v != entry.SEOTitle {
+				entry.SEOTitle = v
+				contentChanged = true
+			}
 		}
 		if _, ok := body["seo_description"]; ok {
-			entry.SEODescription = stringField(body, "seo_description")
+			if v := stringField(body, "seo_description"); v != entry.SEODescription {
+				entry.SEODescription = v
+				contentChanged = true
+			}
 		}
 		if raw, ok := body["seo_keywords"].([]any); ok {
-			entry.SEOKeywords = nil
+			next := make([]string, 0, len(raw))
 			for _, item := range raw {
 				if s, ok := item.(string); ok {
-					entry.SEOKeywords = append(entry.SEOKeywords, s)
+					next = append(next, s)
 				}
+			}
+			if !equalStringSlice(next, entry.SEOKeywords) {
+				entry.SEOKeywords = next
+				contentChanged = true
 			}
 		}
 		if _, ok := body["sort_weight"]; ok {
-			entry.SortWeight = intField(body, "sort_weight")
+			if v := intField(body, "sort_weight"); v != entry.SortWeight {
+				entry.SortWeight = v
+				contentChanged = true
+			}
 		}
-		// admin 只在发布/取消发布（applyPublishState）时 version++，普通内容更新**不递增**
-		// （service/entry.go:460 是唯一的 Version++）。这里照抄，避免 CLI 误以为 push 会涨版本。
+		// v1.9.1 ④：内容真的变了才 version++（admin 的 applyEntryContentFields 口径）。
+		// 与真 admin 完全一致：同一请求里「进入 published + 改内容」**只 +1** ——
+		// 发布副作用（上面那段）已经加过，这里不能再加（admin 的 publishedByStatusTransition）。
+		// 注：CLI 的 `entry update` 不发 status（发布走 POST /:id/publish），所以 CLI 侧
+		// 当前走不到这条组合 —— 但假服务端必须照抄真 admin 的口径，
+		// 否则将来 CLI 支持「一次 PUT 改内容 + 发布」时假象会掩盖一个真 bug
+		// （见 entry_test.go::TestFakeAdminPublishPlusContentBumpsVersionOnce 的奇偶守卫）。
+		if contentChanged && !publishedByStatusTransition {
+			entry.Version++
+		}
 		entry.UpdatedTime = "2026-06-02T00:00:00Z"
 		writeData(w, http.StatusOK, entryWithoutValues(entry))
 	default:

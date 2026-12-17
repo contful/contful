@@ -67,7 +67,9 @@ func (s *Server) registerWriteTools() {
 					"合并后再提交。**把某个字段的值传 null 表示清空该字段**（从合并结果里删掉该键）。"+
 					"本工具**没有 status 参数**：不要用它改发布状态，发布/下架请用 publish_entry / unpublish_entry"+
 					"（传 status 会直接报错）。seo_title / seo_description / seo_keywords / sort_weight 只有传了才会改。"+
-					"⚠️ 内容更新**不会**让条目的 version 递增（只有发布/取消发布才 +1），别指望用 version 做乐观锁。"+
+					"⚠️ 内容确实变了（字段值 / seo / sort_weight）会让条目的 version **+1**（不写 version_history）；"+
+					"只有 status 变化那次不算。version 不是并发令牌 —— 并发编辑请比对 updated_time。"+
+					"字段类型为 password 的字段值在返回里显示为 \"***\"（脱敏）。"+
 					"返回值是写后再 GET 到的条目（含落库后的 values）。"),
 			mcpgo.WithString("entry_id", mcpgo.Description("条目 UUID"), mcpgo.Required()),
 			mcpgo.WithObject("values",
@@ -275,13 +277,10 @@ func (s *Server) toolUpdateEntry(ctx context.Context, args Args) (any, error) {
 	if updated == nil {
 		updated = &api.Entry{ID: entryID}
 	}
-	notes := []string(nil)
-	if len(merged) == 0 {
-		// 服务端 `if len(req.Values) > 0` 才写值 —— 清空「最后一个字段」在 API 语义上不可表达
-		notes = append(notes, "values is now empty: the admin API skips the value write when values is empty, "+
-			"so clearing the last remaining field of an entry is not expressible")
-	}
-	return s.reGetEntry(ctx, entryID, updated, notes), nil
+	// merged 为空（把最后一个字段也清掉了）是合法请求：`values: {}` 现在表示
+	// 「清空该条目的全部字段值」（v1.9.1 ⑤ 之前会被服务端 `len(values) > 0` 吞掉）。
+	// 不再需要一句「做不到」的 _notes。
+	return s.reGetEntry(ctx, entryID, updated, nil), nil
 }
 
 // mergeEntryValues 按字段名合并（PRD §7.3 第 1 条）。
@@ -311,19 +310,24 @@ func mergeEntryValues(current, patch map[string]any) map[string]any {
 //
 // 取不到就用写入响应兜底，并在 _notes 里说明 —— 不因为一次额外的 GET 失败就把
 // 「已经写成功」的结果丢掉（那会让 LLM 重试一次写操作）。
+//
+// 最后统一做 password 脱敏（v1.9.1 ③）：写工具的返回里也带着 values，
+// 一样会进 LLM 上下文 —— 脱敏不了的说明会追加进 _notes（这里能挂得上去）。
 func (s *Server) reGetEntry(ctx context.Context, entryID string, fallback *api.Entry, notes []string) *entryWriteResult {
 	result := &entryWriteResult{Entry: fallback, Notes: notes}
-	if strings.TrimSpace(entryID) == "" {
-		return result
+	if strings.TrimSpace(entryID) != "" {
+		fresh, err := s.api.Entries.Get(ctx, entryID, nil)
+		if err != nil {
+			result.Notes = append(result.Notes,
+				fmt.Sprintf("the write succeeded but the follow-up GET failed (%s): the entry fields above come from the write response and may omit values",
+					toolError(err)))
+		} else {
+			result.Entry = fresh
+		}
 	}
-	fresh, err := s.api.Entries.Get(ctx, entryID, nil)
-	if err != nil {
-		result.Notes = append(result.Notes,
-			fmt.Sprintf("the write succeeded but the follow-up GET failed (%s): the entry fields above come from the write response and may omit values",
-				toolError(err)))
-		return result
+	if result.Entry != nil {
+		result.Notes = append(result.Notes, s.redactEntry(ctx, result.Entry)...)
 	}
-	result.Entry = fresh
 	return result
 }
 

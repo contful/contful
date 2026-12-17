@@ -226,10 +226,27 @@ CONTFUL_CLI_BIN=./build/contful \
 
 ## 6. 已知限制
 
+> **v1.9.1 起已修复**（下列 4 条旧限制不再成立）：`password` 字段默认脱敏为 `***`、清空「最后一个字段」可表达
+> （`values: {}`）、`version` 随内容更新递增、admin Token 通道按 token id 限流（默认 60 次/分钟）。
+> 详见 `CHANGELOG.md` 的 `[1.9.1]` 段。
+
 - **`CONTFUL_SITE_ID` 不能切站点**：MCP 固定用 Token 绑定站点（这是设计，不是缺陷）；
 - **工具集是启动期快照**：运行中在 Console 改了 Token 的 scope，MCP 不会重算 `tools/list`（重启即可）；
-- **`get_entry` / `list_entries` 不对 `password` 字段脱敏**（admin 的 GET 也不脱敏），这些明文会进 LLM 上下文；
-  敏感字段建议不要放进内容模型，或不要在 MCP 会话里读它；
-- **清空「最后一个字段」不可表达**：admin 的 `PUT` 在 `values` 为空时不写值；
-- **`version` 不因内容更新递增**（只有发布/取消发布才 +1），不要用它做乐观锁；
-- **admin 的 Token 通道没有限流**（仅靠 Token 可撤销 + 审计兜底），后续版本补。
+- **`password` 字段默认脱敏为 `***`**（v1.9.1）：`get_entry` / `list_entries` / `create_entry` / `update_entry` /
+  `publish_entry` / `unpublish_entry` 的返回里，schema 中 `field_type == "password"` 的字段值一律替换为 `***`
+  （其余字段原样）；`CONTFUL_MCP_REDACT_PASSWORD=0` 可关闭（**默认开启**：只认 `"0"` 为关闭，
+  其它值/未设置一律按开启处理 —— 与 `CONTFUL_MCP_ENABLE_PUBLISH` 的取向相反）。
+  脱敏依赖**读得到内容模型**（`schema:read` → `read` scope）：取不到 schema 时**不脱敏**（原样返回，避免把口令
+  静默抹成 `***` 让 LLM 误以为已清空），并在 stderr 打 WARNING；`create_entry` / `update_entry` 还会把说明写进 `_notes`。
+  `get_entry_versions` 的 `values_snapshot` 未参与脱敏 —— admin 侧目前**没有任何代码写** `contful_entry_versions`
+  行，该字段实际恒为空（若将来接上 `CreateVersion`，必须同步接 redactor）；
+- **清空「最后一个字段」可表达**（v1.9.1）：`PUT /content/entries/:id` 传 `"values": {}` = 清空该条目的**全部**字段值；
+  缺省 `values` 或传 `null` 仍是「不动字段值」。MCP 的 `update_entry` 把某个字段传 `null` 即可清掉它（合并结果为空时发 `values: {}`）；
+- **`version` 随内容更新递增**（v1.9.1）：字段值 / `seo_title` / `seo_description` / `seo_keywords` / `sort_weight` / `locale`
+  **真的变了**就 `version++`；仅 status 流转不涨；进入已发布态仍只 +1（同一请求里「发布 + 改内容」不重复加）。
+  `version_history` **不变**，仍是**发布流水**（只有进入已发布态才追加）。仍不建议拿 `version` 做乐观锁 ——
+  并发编辑请比对 `updated_time`（只改 status 的写入不动 `version`）；
+- **admin 的 Token 通道按 token id 限流**（v1.9.1，F38）：默认 **60 次/分钟/token**（Redis ZSET 滑动窗口，键
+  `ratelimit:admin:token:<tokenID>`）；阈值可用 `CONTFUL_ADMIN_TOKEN_RATE_LIMIT` 调整（正整数；空/非数字/`<=0` 回落 60）。
+  超限 → `429 {"code":429,"msg":"token rate limit exceeded: this token is sending too many requests, retry later"}`；
+  Redis 不可用时 **fail-open**（放行，只记日志）。限流发生在**鉴权成功之后**、写 `last_used` 之前；**JWT 通道不受影响**。

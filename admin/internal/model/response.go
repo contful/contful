@@ -50,5 +50,9 @@ const (
 	CodeNotFound      = 404
 	CodeConflict      = 409
 	CodeLocked        = 423
-	CodeInternalError = 500
+	// CodeTooManyRequests 限流（v1.9.1 ②：admin Token 通道按 token id 限流）。
+	// 与 HTTP 状态码同值 429 —— admin 的信封是 {code,msg,data}，不用 openapi 的
+	// 5 位业务码（42901），保持 admin 全域「code == HTTP status」的一致口径。
+	CodeTooManyRequests = 429
+	CodeInternalError   = 500
 )

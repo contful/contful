@@ -97,6 +97,8 @@ func (s *Server) toolPublishEntry(ctx context.Context, args Args) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// v1.9.1 ③：返回的条目带 values → password 字段同样脱敏
+	s.redactEntry(ctx, entry)
 	return entry, nil
 }
 
@@ -106,7 +108,13 @@ func (s *Server) toolUnpublishEntry(ctx context.Context, args Args) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	return s.api.Entries.Unpublish(ctx, entryID)
+	entry, err := s.api.Entries.Unpublish(ctx, entryID)
+	if err != nil {
+		return nil, err
+	}
+	// v1.9.1 ③：返回的条目带 values → password 字段同样脱敏
+	s.redactEntry(ctx, entry)
+	return entry, nil
 }
 
 // toolBatchPublish #15 batch_publish（P1）。

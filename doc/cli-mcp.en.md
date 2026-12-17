@@ -181,9 +181,35 @@ No credentials are embedded; created data is prefixed `itest-v190-` and cleaned 
 
 ## 6. Known limitations
 
+> **Fixed in v1.9.1** (these four old limitations no longer hold): `password` fields are redacted to `***` by default,
+> clearing the *last* remaining field is expressible (`values: {}`), `version` increments on content edits, and the
+> admin token channel is rate-limited per token (60 requests/minute by default). See the `[1.9.1]` section of `CHANGELOG.md`.
+
 - `CONTFUL_SITE_ID` cannot switch sites — MCP always serves the token's bound site;
 - the tool set is a **startup snapshot**: changing a token's scopes at runtime requires a restart;
-- `password` field values are **not redacted** by `get_entry` / `list_entries` (the admin API does not redact them either) — they will reach the LLM context;
-- clearing the *last* remaining field of an entry is not expressible (the admin `PUT` skips value writes when `values` is empty);
-- `version` does not increment on content edits (only publish/unpublish does);
-- the admin token channel is not rate-limited (revocation + audit only).
+- `password` field values are **redacted to `***`** by default (v1.9.1) in the results of `get_entry` / `list_entries` /
+  `create_entry` / `update_entry` / `publish_entry` / `unpublish_entry` — any schema field with
+  `field_type == "password"` is replaced, other fields are returned untouched. Disable with
+  `CONTFUL_MCP_REDACT_PASSWORD=0` (**on by default**; only `"0"` turns it off — unset or any other value
+  keeps it on, the opposite polarity of `CONTFUL_MCP_ENABLE_PUBLISH`).
+  Redaction requires the content schema to be readable (`schema:read` → `read` scope): when the schema cannot be
+  loaded the values are left **as-is** (rather than silently wiped to `***`, which would make the LLM believe the
+  secret was cleared) and a WARNING is written to stderr; `create_entry` / `update_entry` additionally explain it in
+  `_notes`. `get_entry_versions`' `values_snapshot` is **not** redacted — nothing in admin writes
+  `contful_entry_versions` rows today, so that field is always empty (if `CreateVersion` is ever wired up, the
+  redactor must be wired with it);
+- clearing the *last* remaining field **is** expressible (v1.9.1): `PUT /content/entries/:id` with `"values": {}`
+  clears **every** field value of that entry; omitting `values` or sending `null` still means "leave values alone".
+  In MCP, pass `null` for a field in `update_entry` to clear it (it sends `values: {}` when the merge result is empty);
+- `version` **does** increment on content edits (v1.9.1): when field values / `seo_title` / `seo_description` /
+  `seo_keywords` / `sort_weight` / `locale` **actually change**, `version++`; status-only writes do not bump it, and
+  entering `published` still bumps exactly once (a request that publishes *and* edits content is not bumped twice).
+  `version_history` is **unchanged** — it stays a **publish log** (entries are appended only when entering
+  `published`). Still do not use `version` as an optimistic lock — compare `updated_time` for concurrent edits
+  (status-only writes leave `version` untouched);
+- the admin token channel is **rate-limited per token** (v1.9.1, F38): **60 requests/minute/token** by default
+  (Redis ZSET sliding window, key `ratelimit:admin:token:<tokenID>`); tune it with
+  `CONTFUL_ADMIN_TOKEN_RATE_LIMIT` (positive integer; empty / non-numeric / `<= 0` falls back to 60). Over the limit
+  returns `429 {"code":429,"msg":"token rate limit exceeded: this token is sending too many requests, retry later"}`;
+  **fail-open** when Redis is unavailable (request is allowed, only logged). The check runs **after** successful
+  authentication and **before** `last_used` is written; the **JWT channel is unaffected**.

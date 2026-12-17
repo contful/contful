@@ -78,14 +78,19 @@ func (v *fakeTokenValidator) touchCount() int32    { return atomic.LoadInt32(&v.
 
 // ── 测试脚手架 ─────────────────────────────────────────────
 
-// newTestRouter 搭一个带 TokenOrJWT 的最小路由：
+// newTestRouter 搭一个带 TokenOrJWT 的最小路由（不限流）：
 //
 //	/ping            → 落在双通道中间件后面，回显上下文里都写入了什么
 //	/ping/protected  → 额外挂 RequirePermission(checker, "entry:read")
 func newTestRouter(getter claimsGetter, tokens tokenValidator, checker permissionChecker) *gin.Engine {
+	return newTestRouterWithLimiter(getter, tokens, checker, nil)
+}
+
+// newTestRouterWithLimiter 同上，但注入 Token 通道限流器（v1.9.1 ② 的用例用）。
+func newTestRouterWithLimiter(getter claimsGetter, tokens tokenValidator, checker permissionChecker, limiter tokenRateLimiter) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.Use(TokenOrJWT(getter, tokens))
+	r.Use(TokenOrJWT(getter, tokens, limiter))
 
 	r.GET("/ping", func(c *gin.Context) {
 		body := gin.H{"ok": true}

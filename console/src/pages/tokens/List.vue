@@ -208,9 +208,46 @@ const onPageChange = ({ current, pageSize }: { current: number; pageSize: number
   loadTokens()
 }
 
+// ============ 有效期（v1.9.1 ①） ============
+
+/** 「过期时间」下拉的可选天数（与模板里的 options 一一对应；0 = 永久）。 */
+const EXPIRES_DAY_OPTIONS = [30, 90, 180, 365] as const
+
+/**
+ * 由服务端返回的 `expires_time` 反推下拉里的「有效期（天）」。
+ *
+ * ⚠️ 响应里**没有** expires_in_days（服务端只存绝对值 expires_time）。
+ * 以前的写法 `tok.expires_in_days || 365` 恒等于 365 —— 编辑弹窗一打开就显示「1 年」，
+ * 与实际有效期毫无关系（v1.9.1 ① 的修法就是这里 + 服务端真正认 expires_in_days）。
+ *
+ * 规则：
+ *  - expires_time 为空 → 0（永久）；
+ *  - 否则按「剩余天数」就近匹配 30 / 90 / 180 / 365；
+ *  - 已过期（剩余 ≤ 0）→ 最小档 30（下拉里没有「已过期」项，这里只决定显示，不改变事实）。
+ *
+ * 注意：这个值只用于**显示**（回填下拉）。提交时若用户没改过它，就不会发
+ * expires_in_days —— 否则「打开弹窗改个名字」会把绝对到期时间抹成「从今天起 N 天」。
+ */
+function expiresInDaysFromTime(expiresTime?: string | null): number {
+  if (!expiresTime) return 0
+  const end = new Date(expiresTime).getTime()
+  if (Number.isNaN(end)) return 0
+  const remainingDays = Math.ceil((end - Date.now()) / 86400000)
+  if (remainingDays <= 0) return EXPIRES_DAY_OPTIONS[0]
+  let best: number = EXPIRES_DAY_OPTIONS[0]
+  for (const option of EXPIRES_DAY_OPTIONS) {
+    if (Math.abs(option - remainingDays) < Math.abs(best - remainingDays)) best = option
+  }
+  return best
+}
+
+/** 编辑弹窗里下拉的初始值（用于判断用户是否改动过有效期）。 */
+const originalExpiresInDays = ref<number | null>(null)
+
 // 打开创建弹窗
 const openCreateModal = () => {
   editingToken.value = null
+  originalExpiresInDays.value = null
   formData.value = {
     name: '',
     description: '',
@@ -223,12 +260,13 @@ const openCreateModal = () => {
 
 // 打开编辑弹窗
 const openEditModal = (token: ApiToken) => {
-  const tok = token as unknown as Record<string, any>
   editingToken.value = token
+  const derivedExpiresInDays = expiresInDaysFromTime(token.expires_time)
+  originalExpiresInDays.value = derivedExpiresInDays
   formData.value = {
     name: token.name,
     description: token.description || '',
-    expires_in_days: tok.expires_in_days || 365,
+    expires_in_days: derivedExpiresInDays,
     // ⚠️ 服务端响应里的**显式空数组**是「真实状态」（该 Token 没有任何 scope，
     // 所有门禁一律拒绝 —— 见 admin/internal/model/token_dto.go 的 scopesOf 注释），
     // **绝不能**在这里兜底成 ['read']：那等于编辑弹窗一打开就静默给 Token 升权。
@@ -253,11 +291,18 @@ const handleSubmit = async () => {
   submitting.value = true
   try {
     if (editingToken.value) {
-      const res = await updateApiToken(editingToken.value.id, {
+      const payload: Parameters<typeof updateApiToken>[1] = {
         name: formData.value.name,
         description: formData.value.description,
         scopes,
-      })
+      }
+      // 只在用户**真的改了**有效期下拉时才发 expires_in_days：
+      // 下拉的初值是按 expires_time 就近反推的（有损），无条件回发会把绝对到期时间
+      // 抹成「从今天起 N 天」—— 打开弹窗改个名字就把有效期改了是更糟的 bug。
+      if (formData.value.expires_in_days !== originalExpiresInDays.value) {
+        payload.expires_in_days = formData.value.expires_in_days
+      }
+      const res = await updateApiToken(editingToken.value.id, payload)
       // 以服务端响应回显（规范化结果）
       applyServerScopes(res.scopes)
       MessagePlugin.success(t('apiTokens.updateSuccess') || 'Token updated')
