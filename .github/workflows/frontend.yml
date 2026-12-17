@@ -29,6 +29,12 @@ jobs:
         run: yarn i18n:check
         working-directory: console
 
+      # v1.9：scope 契约的前端副本（token.ts 纯逻辑段）与 admin 事实源的一致性门禁。
+      # 抽 SCOPE_LOGIC_BEGIN/END 之间的自包含区块单独 tsc 编译后断言，不整文件编译。
+      - name: scope logic check
+        run: yarn scope:check
+        working-directory: console
+
       - name: Build
         run: yarn build
         working-directory: console

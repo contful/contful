@@ -3,9 +3,9 @@ name: Backend CI
 on:
   push:
     branches: [main, dev]
-    paths: ['admin/**', 'openapi/**']
+    paths: ['admin/**', 'openapi/**', 'pkg/api/**']
   pull_request:
-    paths: ['admin/**', 'openapi/**']
+    paths: ['admin/**', 'openapi/**', 'pkg/api/**']
 
 jobs:
   build-and-test:
@@ -39,3 +39,13 @@ jobs:
 
       - name: Test
         run: cd admin && go test -v -race ./... && cd ../openapi && go test -v -race ./...
+
+      # v1.9：共享 HTTP 客户端是独立 module（零第三方依赖，无需 postgres service）
+      - name: Build pkg/api
+        run: cd pkg/api && go build ./...
+
+      - name: Vet pkg/api
+        run: cd pkg/api && go vet ./...
+
+      - name: Test pkg/api
+        run: cd pkg/api && go test -v -race ./... -count=1

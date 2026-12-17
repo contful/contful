@@ -181,7 +181,9 @@
       "ipAddress": "IP Address",
       "userAgent": "User-Agent",
       "details": "Details",
-      "time": "Time"
+      "time": "Time",
+      "actor": "Sujeito",
+      "actorUser": "Usuário"
     },
     "category": {
       "auth": "Auth",
@@ -571,7 +573,41 @@
     "exportMsg": "Click confirm to decrypt and display the full Token value.",
     "exportWarningDetail": "This Token will only be displayed once. Please save it securely!",
     "exportSuccess": "Token decrypted and displayed",
-    "lastUsedTime": "Last Used"
+    "lastUsedTime": "Last Used",
+    "scope": {
+      "read": {
+        "label": "Ler conteúdo",
+        "desc": "Ler conteúdo, modelos e mídias"
+      },
+      "write_draft": {
+        "label": "Escrever rascunho",
+        "desc": "Criar e editar entradas, enviar e editar mídias e pastas"
+      },
+      "publish": {
+        "label": "Publicar",
+        "desc": "Publicar e despublicar entradas e permitir edições além da publicação"
+      },
+      "delete": {
+        "label": "Excluir",
+        "desc": "Excluir entradas, mídias e pastas (a proteção de referências continua ativa)"
+      },
+      "schema_write": {
+        "label": "Editar modelos",
+        "desc": "Criar, editar e excluir modelos de conteúdo e campos"
+      }
+    },
+    "preset": {
+      "label": "Predefinições rápidas",
+      "readOnly": "Somente leitura",
+      "automation": "Automação",
+      "contentEditor": "Editor de conteúdo"
+    },
+    "scopeAdvanced": "Permissões avançadas",
+    "scopeHighRisk": "Alto risco",
+    "scopeHighRiskConfirm": "É uma permissão de alto risco: após concedida, o token poderá executar ações irreversíveis. Continuar?",
+    "scopeReadImplied": "As permissões de escrita já incluem leitura",
+    "scopeInactive": "Este token está inativo. Regenere-o e autentique-se novamente para continuar.",
+    "scopeEmpty": "Selecione pelo menos uma permissão"
   },
   "settings": {
     "title": "Settings",

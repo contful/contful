@@ -181,7 +181,9 @@
       "ipAddress": "IP Address",
       "userAgent": "User-Agent",
       "details": "Details",
-      "time": "Time"
+      "time": "Time",
+      "actor": "Sujet",
+      "actorUser": "Utilisateur"
     },
     "category": {
       "auth": "Auth",
@@ -571,7 +573,41 @@
     "exportMsg": "Click confirm to decrypt and display the full Token value.",
     "exportWarningDetail": "This Token will only be displayed once. Please save it securely!",
     "exportSuccess": "Token decrypted and displayed",
-    "lastUsedTime": "Last Used"
+    "lastUsedTime": "Last Used",
+    "scope": {
+      "read": {
+        "label": "Lire le contenu",
+        "desc": "Lire le contenu, les modèles et les médias"
+      },
+      "write_draft": {
+        "label": "Écrire un brouillon",
+        "desc": "Créer et modifier des entrées, téléverser et modifier des médias et des dossiers"
+      },
+      "publish": {
+        "label": "Publier",
+        "desc": "Publier et dépublier des entrées, et autoriser les modifications au-delà de la publication"
+      },
+      "delete": {
+        "label": "Supprimer",
+        "desc": "Supprimer des entrées, des médias et des dossiers (la protection des références reste active)"
+      },
+      "schema_write": {
+        "label": "Modifier les modèles",
+        "desc": "Créer, modifier et supprimer des modèles de contenu et des champs"
+      }
+    },
+    "preset": {
+      "label": "Préréglages rapides",
+      "readOnly": "Lecture seule",
+      "automation": "Automatisation",
+      "contentEditor": "Éditeur de contenu"
+    },
+    "scopeAdvanced": "Autorisations avancées",
+    "scopeHighRisk": "Risque élevé",
+    "scopeHighRiskConfirm": "Autorisation à risque élevé : le jeton pourra effectuer des actions irréversibles. Continuer ?",
+    "scopeReadImplied": "Les autorisations d'écriture incluent déjà la lecture",
+    "scopeInactive": "Ce jeton n'est plus valide. Régénérez-le et réauthentifiez-vous pour continuer.",
+    "scopeEmpty": "Sélectionnez au moins une autorisation"
   },
   "settings": {
     "title": "Settings",
