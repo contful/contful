@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -64,7 +65,10 @@ func newPushCmd(a *appCtx) *cobra.Command {
 		Long: "逐文件比对远端：\n" +
 			"  · frontmatter 没有 contful.id → 新建（POST）并把新 id 回写进文件；\n" +
 			"  · 有 id → GET 远端、合并 values、只在与远端不同时才 PUT；\n" +
-			"  · 远端 version 比文件里的新 → 拒绝（先 pull），--force 才覆盖。\n" +
+			"  · 冲突（远端 version 比文件里的新，或 updated_time 与文件里的不一致）→ 拒绝，\n" +
+			"    先 `contful pull`；只有 --force 才覆盖。\n" +
+			"    version 只在发布/取消发布时递增，所以还要比 updated_time，否则别人（如 Console）\n" +
+			"    改过同一字段时 push 会静默覆盖；文件里的 updated_time 不是 RFC3339（手写）时该项跳过。\n" +
 			"push 永远是 read-modify-write：文件里没写的字段值保持服务端原样。",
 		Args: rangeArgs(0, 1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -76,7 +80,7 @@ func newPushCmd(a *appCtx) *cobra.Command {
 	f.StringVarP(&opts.dir, "dir", "d", DefaultContentDir, "--all 时的内容目录（同 --output-dir）")
 	f.StringVar(&opts.dir, "output-dir", DefaultContentDir, "同 --dir（与 pull -o 对齐）")
 	f.BoolVar(&opts.dryRun, "dry-run", false, "只打印将发生的变更，不写入")
-	f.BoolVar(&opts.force, "force", false, "忽略远端 version 冲突，强制覆盖")
+	f.BoolVar(&opts.force, "force", false, "忽略冲突（远端 version 更新 / updated_time 不一致），强制覆盖")
 	return cmd
 }
 
@@ -221,6 +225,27 @@ func pushEntryFile(ctx context.Context, client *api.Client, resolver *schemaReso
 			"%s: 远端 version %d 比文件里的 %d 新，拒绝覆盖（先 `contful pull`，或加 --force）",
 			path, remote.Version, doc.Meta.Version)
 	}
+	// 并发编辑检测（PRD §8.4 的「updated_time + version 双向比对」第二项）：
+	// version 只在发布/取消发布时递增（admin service/entry.go:460 是唯一 Version++），
+	// 别人在 Console 改同一字段不会动 version → 只比 version 就是 last-write-wins。
+	// 放在这里（在 opts.dryRun 提前返回之前）→ --dry-run 也会照实报冲突。
+	timeCheckNote := ""
+	if !opts.force {
+		fileAt, fileParsed := parseRFC3339Time(doc.Meta.UpdatedTime)
+		remoteAt, remoteParsed := parseRFC3339Time(remote.UpdatedTime)
+		switch {
+		case fileParsed && remoteParsed && !fileAt.Equal(remoteAt):
+			// 两个时间原文都印出来：这是用户唯一线索，要能一眼看出谁比谁新
+			return pushAction{}, fmt.Errorf(
+				"%s: 远端 updated_time 是 %s，文件里是 %s（他人改过该条目），拒绝覆盖（先 `contful pull`，或加 --force）",
+				path, remote.UpdatedTime, doc.Meta.UpdatedTime)
+		case !fileParsed && strings.TrimSpace(doc.Meta.UpdatedTime) != "" &&
+			strings.TrimSpace(doc.Meta.UpdatedTime) != strings.TrimSpace(remote.UpdatedTime):
+			// 文件里是手写的时间文本（非 RFC3339）→ 跳过该项比较（逐字比必然误判成冲突），
+			// 但要留痕：否则用户日后问「为什么别人改了我还是覆盖了」没法定位。
+			timeCheckNote = "（updated_time 非 RFC3339，已跳过冲突比较）"
+		}
+	}
 
 	values := yamlfs.MergeValues(remote.Values, patch)
 	req := &api.EntryUpdate{}
@@ -256,11 +281,13 @@ func pushEntryFile(ctx context.Context, client *api.Client, resolver *schemaReso
 
 	if !changed {
 		result.Unchanged++
-		return pushAction{Path: path, EntryID: remote.ID, Action: "unchanged", Detail: "与远端一致（未发 PUT）"}, nil
+		return pushAction{Path: path, EntryID: remote.ID, Action: "unchanged",
+			Detail: "与远端一致（未发 PUT）" + timeCheckNote}, nil
 	}
 	if opts.dryRun {
 		result.Updated++
-		return pushAction{Path: path, EntryID: remote.ID, Action: "update", Detail: "（dry-run）values 有差异"}, nil
+		return pushAction{Path: path, EntryID: remote.ID, Action: "update",
+			Detail: "（dry-run）values 有差异" + timeCheckNote}, nil
 	}
 	if _, err := client.Entries.Update(ctx, remote.ID, req); err != nil {
 		return pushAction{}, err
@@ -273,8 +300,26 @@ func pushEntryFile(ctx context.Context, client *api.Client, resolver *schemaReso
 	if err != nil {
 		return action, err
 	}
-	action.Detail = fmt.Sprintf("已更新（version 回写为 %d）", version)
+	action.Detail = fmt.Sprintf("已更新（version 回写为 %d）", version) + timeCheckNote
 	return action, nil
+}
+
+// parseRFC3339Time 解析服务端 / 文件里的 RFC3339 时间文本。
+//
+// 解析失败一律**不计入冲突**（调用方据此跳过该项比较）：文件里的 updated_time 可能是
+// 用户手写的（`2026/05/20 14:22`），逐字比必然与服务端的 RFC3339 不同 → 那是假冲突，
+// 比「不比较」更糟（用户会被反复要求先 pull、pull 完格式又变回去，更加困惑）。
+// time.Parse(time.RFC3339) 能吃掉小数秒，time.Equal 比较也不受 `Z` / `+08:00` 写法影响。
+func parseRFC3339Time(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
 }
 
 // writeBackEntry 用**服务端最新形态**回写本地条目文件（push 成功之后）。
