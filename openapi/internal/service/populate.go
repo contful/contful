@@ -195,6 +195,85 @@ func wrappedValueOf(v repository.JSONBValue) repository.JSONBValue {
 	return nil
 }
 
+// populateKindOf 按 field_type 决定 populate 的展开类别；返回 "" = 不展开（调用方必须 continue）。
+//
+// 铁律（共享知识第 17 条）：未登记的字段类型绝不能进展开路径 —— 否则 text 字段里合法
+// 出现的 UUID 也会被当引用去查库，既浪费 SQL 又引入误解析。
+//
+// 与 admin 侧 internal/service/media_ref.go 的 populateKindOf 逐条一致（v1.8.0 起
+// relation 与 media 共用同一个分派表，不再有 isPopulatedRelation 里的硬判）。
+func populateKindOf(fieldType string) string {
+	switch fieldType {
+	case "relation":
+		return "relation"
+	case "media":
+		return "media"
+	}
+	return ""
+}
+
+// extractAssetIDs 从 entry_values.value 里取 media 的 asset id 序列。
+//
+// 落库形态（写侧只落这一种）：{"asset_ids":["<uuid>", …]}。
+// 读侧兼容带壳的历史 / 手工数据，三种形态与 admin 侧 mediaAssetIDsOf **逐条一致**：
+//
+//  1. {"asset_ids":["a","b"]}              ← 主路径
+//  2. {"value":{"asset_ids":["a","b"]}}    ← 带壳对象
+//  3. {"value":"{\"asset_ids\":[\"a\"]}"}  ← 带壳 JSON 字符串
+//
+// 形态不符（无 asset_ids / 非数组 / 非法 JSON / 元素非字符串 / id 非法 UUID）逐项跳过，
+// 不报错、不 panic（脏数据不 500）。
+// 返回顺序 = asset_ids 写入顺序；不去重不改序（去重在组装期按 field 做）。
+// 无有效 id 时返回 nil（调用方据此不发 SQL、不写该 field 键）。
+func extractAssetIDs(v repository.JSONBValue) []uuid.UUID {
+	if len(v) == 0 {
+		return nil
+	}
+
+	raw, ok := v["asset_ids"]
+	if !ok {
+		// 主路径没有 asset_ids 时再看 {"value": …} 外壳（对象 / JSON 字符串两种形态）
+		inner := wrappedValueOf(v)
+		if inner == nil {
+			return nil
+		}
+		raw, ok = inner["asset_ids"]
+		if !ok {
+			return nil
+		}
+	}
+
+	arr, ok := raw.([]interface{})
+	if !ok {
+		return nil
+	}
+
+	ids := make([]uuid.UUID, 0, len(arr))
+	for _, item := range arr {
+		s, ok := item.(string)
+		if !ok {
+			continue // 元素非字符串（数字 / null / 对象）→ 跳过
+		}
+		id, err := uuid.Parse(strings.TrimSpace(s))
+		if err != nil {
+			continue // id 非法 UUID → 跳过
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
+}
+
+// ExtractAssetIDs 是 extractAssetIDs 的导出入口，供 graphql 包（media 字段解析）复用。
+//
+// 落库形态的兼容逻辑**只能有一份实现**（同 ExtractRefs 的既有做法）：graphql 侧不得
+// 再写第二份 asset_ids 解析，否则两端/两层的形态容错会分叉。
+func ExtractAssetIDs(v repository.JSONBValue) []uuid.UUID {
+	return extractAssetIDs(v)
+}
+
 // populateFieldSet 把 populate 名单转成集合（名字白名单与上限已在 ParsePopulate 校验过）。
 func populateFieldSet(populate []string) map[string]struct{} {
 	wanted := make(map[string]struct{}, len(populate))
