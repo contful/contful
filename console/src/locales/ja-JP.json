@@ -336,7 +336,9 @@
     "clearSiteCacheConfirmBody": "このサイトのすべてのコンテンツキャッシュ（すべてのコンテンツモデル）を削除します。続行しますか？",
     "clearSiteCacheConfirm": "削除する",
     "clearSchemaCacheTitle": "モデルキャッシュの削除確認",
-    "clearSchemaCacheBody": "「{schema}」のコンテンツキャッシュを削除します。続行しますか？"
+    "clearSchemaCacheBody": "「{schema}」のコンテンツキャッシュを削除します。続行しますか？",
+    "referencedBy": "参照元のエントリ",
+    "noReferences": "参照なし"
   },
   "media": {
     "title": "Media Library",

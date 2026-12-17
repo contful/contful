@@ -336,7 +336,9 @@
     "clearSiteCacheConfirmBody": "Tout le cache de contenu de ce site (tous les schémas) sera vidé. Continuer ?",
     "clearSiteCacheConfirm": "Confirmer le vidage",
     "clearSchemaCacheTitle": "Confirmer le vidage du cache du schéma",
-    "clearSchemaCacheBody": "Le cache de contenu de « {schema} » sera vidé. Continuer ?"
+    "clearSchemaCacheBody": "Le cache de contenu de « {schema} » sera vidé. Continuer ?",
+    "referencedBy": "Référencé par",
+    "noReferences": "Aucune référence"
   },
   "media": {
     "title": "Media Library",

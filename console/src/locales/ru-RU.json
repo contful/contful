@@ -336,7 +336,9 @@
     "clearSiteCacheConfirmBody": "This will clear all content cache for this site (all schemas). Continue?",
     "clearSiteCacheConfirm": "Confirm Clear",
     "clearSchemaCacheTitle": "Confirm schema cache clear",
-    "clearSchemaCacheBody": "This will clear the cache for \"{schema}\". Continue?"
+    "clearSchemaCacheBody": "This will clear the cache for \"{schema}\". Continue?",
+    "referencedBy": "Ссылаются на",
+    "noReferences": "Нет ссылок"
   },
   "media": {
     "title": "Media Library",

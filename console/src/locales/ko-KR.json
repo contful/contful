@@ -336,7 +336,9 @@
     "clearSiteCacheConfirmBody": "이 사이트의 모든 콘텐츠 캐시(모든 콘텐츠 스키마 포함)를 지웁니다. 계속하시겠습니까?",
     "clearSiteCacheConfirm": "지우기",
     "clearSchemaCacheTitle": "스키마 캐시 지우기 확인",
-    "clearSchemaCacheBody": "「{schema}」의 콘텐츠 캐시를 지웁니다. 계속하시겠습니까?"
+    "clearSchemaCacheBody": "「{schema}」의 콘텐츠 캐시를 지웁니다. 계속하시겠습니까?",
+    "referencedBy": "참조하는 항목",
+    "noReferences": "참조 없음"
   },
   "media": {
     "title": "Media Library",

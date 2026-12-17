@@ -336,7 +336,9 @@
     "clearSiteCacheConfirmBody": "将清除本站点下所有内容缓存（包括所有内容模型），确认继续？",
     "clearSiteCacheConfirm": "确认清除",
     "clearSchemaCacheTitle": "确认清除模型缓存",
-    "clearSchemaCacheBody": "将清除「{schema}」的内容缓存，确认继续？"
+    "clearSchemaCacheBody": "将清除「{schema}」的内容缓存，确认继续？",
+    "referencedBy": "被以下条目引用",
+    "noReferences": "无引用"
   },
   "media": {
     "title": "媒体库",
