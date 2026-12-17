@@ -368,9 +368,12 @@ func TestMainGoEntryRoutesRegistered(t *testing.T) {
 	src := string(b)
 
 	const (
-		optionsRoute    = `protected.GET("/content/entries/options"`
-		idRoute         = `protected.GET("/content/entries/:id",`
-		referencesRoute = `protected.GET("/content/entries/:id/references"`
+		// v1.9 E2：内容域 41 条路由整块搬到 dualAuth 组（arch §5.1 结构性默认拒绝），
+		// 因此这里不再绑定路由组变量名 —— 本用例要守的是"这三条路由确实注册在
+		// main.go 里"且"options 在 :id 之前"（N9），与组名无关。
+		optionsRoute    = `GET("/content/entries/options"`
+		idRoute         = `GET("/content/entries/:id",`
+		referencesRoute = `GET("/content/entries/:id/references"`
 		handlerCtor     = `handler.NewEntryHandler(entryService, configService, rbacService, auditService, cacheService)`
 	)
 	for _, want := range []string{optionsRoute, idRoute, referencesRoute, handlerCtor} {

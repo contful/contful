@@ -10,6 +10,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/contful/contful/admin/internal/model"
 )
 
 // 共享常量
@@ -97,6 +99,16 @@ func JWTAuth(getter claimsGetter) gin.HandlerFunc {
 // SuperAdminOnly 超级管理员权限中间件
 func SuperAdminOnly() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// v1.9 防御（arch §5.3 F39）：Token 通道不是"超级管理员"，一律 403。
+		// 正常路由下 Token 进不到这里（管理面路由都在 JWT-only 组），这是第二道防线。
+		if GetTokenContext(c) != nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"code": 403,
+				"msg":  "super admin only",
+			})
+			return
+		}
+
 		claimsVal, exists := c.Get(ClaimsContextKey)
 		if !exists {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
@@ -123,6 +135,30 @@ func SuperAdminOnly() gin.HandlerFunc {
 // 使用 permissionChecker 接口，避免循环依赖
 func RequirePermission(checker permissionChecker, permission string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// ── v1.9 新增：Token 分支（必须放在函数最前面 —— Token 通道不写 claims）──
+		//
+		// 两道拒绝（arch §5.3）：
+		//   权限串不在 model.PermissionScope 白名单 → 403 "token cannot access <perm>"
+		//   在白名单但缺 scope                     → 403 "token lacks required scope: ... (required by <perm>)"
+		// 通过则直接放行，**不写 claims、不伪造用户身份、不触碰 RBAC**。
+		if tc := GetTokenContext(c); tc != nil {
+			ok, deniedBy, need := tc.AllowsPermission(permission)
+			if !ok {
+				msg := "token cannot access " + permission
+				if deniedBy == model.DenyReasonLacksScope {
+					msg = "token lacks required scope: " + need + " (required by " + permission + ")"
+				}
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"code": 403,
+					"msg":  msg,
+				})
+				return
+			}
+			c.Next()
+			return
+		}
+
+		// ── 以下为 v1.8.0 JWT 路径，**一行未改** ──
 		claimsVal, exists := c.Get(ClaimsContextKey)
 		if !exists {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{

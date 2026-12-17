@@ -53,6 +53,22 @@ type APITokenCreateResponse struct {
 	Token string `json:"token"`
 }
 
+// TokenSelfResponse GET /tokens/self 响应（v1.9，arch §8）。
+//
+// 只回显调用者**自己**这张 Token 的元数据 —— 不含 token 明文 / hash / 加密串，
+// 也不含 description 之类的内部备注。消费方：pkg/api.Tokens.Self、MCP 启动自检、
+// CLI `contful status`。
+type TokenSelfResponse struct {
+	ID           uuid.UUID   `json:"id"`
+	Name         string      `json:"name"`
+	SiteID       uuid.UUID   `json:"site_id"`
+	Scopes       []string    `json:"scopes"`
+	Status       TokenStatus `json:"status"`
+	ExpiresTime  *time.Time  `json:"expires_time"`
+	CreatedBy    *uuid.UUID  `json:"created_by"`
+	LastUsedTime *time.Time  `json:"last_used_time"`
+}
+
 // APITokenListResponse Token 列表响应
 type APITokenListResponse struct {
 	Items    []APITokenResponse `json:"items"`

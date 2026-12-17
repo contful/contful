@@ -48,22 +48,9 @@ func (h *AssetHandler) RegisterRoutes(rg *gin.RouterGroup) {
 	}
 }
 
-// getUserID 从上下文获取用户 ID
-func getUserID(c *gin.Context) (uuid.UUID, error) {
-	userIDVal, exists := c.Get("user")
-	if !exists {
-		return uuid.Nil, errors.New("user not found")
-	}
-
-	switch v := userIDVal.(type) {
-	case string:
-		return uuid.Parse(v)
-	case uuid.UUID:
-		return v, nil
-	default:
-		return uuid.Nil, errors.New("invalid user id type")
-	}
-}
+// 注（v1.9）：本文件原有一个局部 getUserID(c) (uuid.UUID, error)，取不到就 401。
+// 它无法表达「Token 通道没有责任人」这一合法状态（created_by 可为 NULL），
+// 已收敛到 middleware.GetActorUserID(c) *uuid.UUID —— 见 arch §5.5 第 5 条。
 
 // getSiteID 从上下文获取站点 ID（通过 middleware.GetSiteID）
 func getSiteID(c *gin.Context) (uuid.UUID, error) {
@@ -163,11 +150,8 @@ func (h *AssetHandler) handleAssetError(c *gin.Context, err error) {
 
 // Upload 上传资源
 func (h *AssetHandler) Upload(c *gin.Context) {
-	userID, err := getUserID(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
-		return
-	}
+	// v1.9：责任人（JWT→claims.UserID；Token→token.created_by，可 nil → created_by 落库 NULL）
+	userID := middleware.GetActorUserID(c)
 
 	siteID, err := getSiteID(c)
 	if err != nil {
@@ -427,11 +411,8 @@ func (h *AssetHandler) BatchDelete(c *gin.Context) {
 
 // CreateFolder 创建文件夹
 func (h *AssetHandler) CreateFolder(c *gin.Context) {
-	userID, err := getUserID(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, model.NewErrorResponse(model.CodeUnauthorized, "unauthorized"))
-		return
-	}
+	// v1.9：责任人（同上，Token 通道可 nil）
+	userID := middleware.GetActorUserID(c)
 
 	siteID, err := getSiteID(c)
 	if err != nil {
