@@ -533,9 +533,11 @@ func runEntryVersions(ctx context.Context, a *appCtx, id string) error {
 // reGetEntry 输出前重新取一次条目。
 //
 // 原因与 push 的回写一致（见 push.go 的 writeBackEntry）：admin 的 POST/PUT 响应里
-// `values` 恒为空 —— service 里 `entry.Values = values` 而 parseAndValidateValues 不设
-// Field 关联，ToResponse() 的 `if v.Field != nil` 全跳过。照直输出会让 `entry create`
-// / `entry update` 的 --json 结果里 values 是空对象（看着像没写进去）。
+// `values` 恒为空 —— service/entry.go:116（Create）/ :291（Update）是
+// `entry.Values = values` 而 parseAndValidateValues 不设 Field 关联，
+// model/entry_dto.go:161 的 `if v.Field != nil` 全跳过。
+// 照直输出会让 `entry create` / `entry update` 的 --json 结果里 values 是空对象
+// （看着像没写进去）。
 //
 // 取不到就退回响应本身：这只是让输出更完整，不该把一次成功的写入变成错误。
 func reGetEntry(ctx context.Context, client *api.Client, id string, fallback *api.Entry) *api.Entry {

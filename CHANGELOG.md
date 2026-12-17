@@ -5,6 +5,140 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.9.0] - 2026-12-18
+
+> 本版本聚焦「**API Token 最小权限（scope）+ CLI / MCP 闭环**」：Token 从"一根万能钥匙"变成带 scope 的凭据，
+> admin 侧新增 Token 鉴权通道（不再只能走 openapi 读），并随之交付 `pkg/api` 客户端、`contful` CLI 与
+> `contful mcp serve`（MCP Server，15 个工具）。**只有一次 DDL**（`contful_tokens.scopes` +
+> `contful_audit_logs.actor_type/actor_id`，幂等脚本，**无 UPDATE**）。
+>
+> ⚠️ **升级顺序（必须照做）**：① 先执行 `db/upgrade_v1.9.0_token_scopes.sql`；② 再部署新的 admin / openapi 二进制。
+> 顺序反了会因列不存在而 500。
+
+### ⚠️ 行为变化（升级前必读）
+
+1. **`POST /api/v1/content/:slug` 对 `["read"]` Token 从 200（stub 占位响应）变为 403**
+   —— v1.8.0 该接口挂在 `RequireWrite`（只要 Token 有效就放行，返回 `"write API coming in M2"` 的 stub）；
+   v1.9 起按 scope 判定，缺 `write_draft` → `403 {"code":40301,"msg":"token lacks required scope: write_draft"}`。
+   **方向更严**：任何依赖「拿到 200」的健康检查都应改判 403。
+2. **`/configs`、`/configs/:key`、`GET|POST /graphql` 现在需要 `read` scope**（v1.8.0 无任何门禁）。
+   Token 只要带上任意写类 scope 就会自动含 `read`，所以存量 Token（默认 `["read"]`）不受影响；
+   真正的变化是「无效/已撤销 Token」与「无 scope 的新 Token 形态」不再能白嫖这些端点。
+3. openapi 的 403 文案统一为 `token lacks required scope: <scope>`（`code` 仍是 `40301`，未变）。
+4. admin 侧新增 Token 通道后，**Token 调 admin 接口需要对应 scope**：读 → `read`；建/改条目、上传/改资源 →
+   `write_draft`；发布/取消发布、`PUT` 跨 `published` 边界 → `publish`；删除 → `delete`；改模型 → `schema_write`。
+   Token 仍然**无法访问 Token 管理面**（`/tokens*` 在 JWT-only 路由组，物理不可达），唯一例外是新增的 `GET /tokens/self`。
+
+### Added
+
+- **API Token scope（最小权限）**
+  - scope 枚举与语义（唯一事实源 `admin/internal/model/scope.go` + openapi 侧副本，有跨 module 奇偶校验测试）：
+    `read` / `write_draft` / `publish` / `delete` / `schema_write`。
+    **写类 scope 蕴含 `read`**；规范化后顺序固定 `read,write_draft,publish,delete,schema_write`。
+  - `contful_tokens.scopes` 列（`DEFAULT '["read"]'`，**靠默认值回填、不写 UPDATE** —— 避免触发器把全表
+    `updated_time` 刷成迁移时间）。存量 Token 迁移后**只有 read**：能力集合与迁移前一致（零权限膨胀）。
+  - `POST /admin/api/v1/tokens`：不传 `scopes` → `["read"]`；传非法值 → `400 unknown scope: <v>`（不落库）；
+    传 `["write_draft"]` → 存 `["read","write_draft"]`。`PUT /tokens/:id` 不传 `scopes` → 保持原值；传 `[]` → `400 scopes must not be empty`。
+  - **新增 `GET /admin/api/v1/tokens/self`**：回显调用者自己这张 Token 的 `id/name/site_id/scopes/status/expires_time/created_by/last_used_time`。
+    JWT 调用返回 `400 this endpoint only applies to API token requests`。消费方：`pkg/api.Tokens.Self`、MCP 启动自检、`contful status`。
+- **admin Token 鉴权通道（双通道）**
+  - 路由组拆分：JWT-only 组（系统/用户/角色/站点/Token/审计/完整性）与 **dualAuth 组**（内容域 41 条 + `/tokens/self`），
+    由 `middleware.TokenOrJWT` 按 `Authorization` 是否 `ctf_` 前缀分派 —— 非 `ctf_` 的请求走原 `JWTAuth` 闭包（**JWT 路径 bit-for-bit 不变**）。
+  - `RequirePermission` 前置 Token 分支：`token lacks required scope: <scope> (required by <perm>)`（403）。
+  - **站点绑定**：`X-Site-ID` 缺省 → 回填 Token 绑定站点；不一致 → `403 site mismatch: this token is bound to site <uuid>`。
+  - handler 级 `canPublish` 的 Token 分支（`PUT` 跨 `published` 边界需 `publish` scope），Token 场景**不查询 RBAC**。
+  - `TouchLastUsed`（节流 1 分钟、异步写 `last_used_time/last_used_ip`）。
+- **审计 actor（Token 写操作可追溯）**
+  - `contful_audit_logs` 新增 `actor_type`（`user` / `token`，默认 `user`）与 `actor_id`（新行才写）+ `idx_audit_actor`。
+    **无 UPDATE 回填**（表上有防篡改触发器，任何 UPDATE 都会 `RAISE EXCEPTION`）：历史行 `actor_id IS NULL` 语义 = 「历史行，见 `user_id`」，
+    读取侧 `EffectiveActorID()` 回落 `user_id`。
+  - Token 的写操作**必写审计**（`created_by` 为 NULL 的 Token 也写；`user_id` 保留为责任人），`details` 追加 `;actor=token:<name>`。
+- **`pkg/api`** —— 独立 Go module 的共享 HTTP 客户端（零第三方依赖）：`New(Options)`、`TokenInfo`、`Schemas/Entries/Assets/Tokens` 四组资源方法、
+  `ApiError{Status,Code,Msg}`（`IsAuth/IsScopeDenied/IsConflict/IsNotFound/RequiredScope/Blocked`）、base URL 推导（四种写法）、并发安全。
+- **`contful` CLI**（独立 Go module，`cli/`）
+  - `init` / `config get|set|list` / `status` / `login`（RSA 加密密码 + MFA；`crypto_mode=sm` 时显式提示改用 API Token）/ `logout`
+  - `schema list|get|export|import`、`entry list|get|create|update|publish|unpublish|versions`、`asset list|get|upload`
+  - `pull` / `push`（Markdown+frontmatter ↔ `values`，media/relation 形态互转、`password` 占位不覆盖、
+    `version` + `updated_time` 双向并发编辑检测、`--force` 覆盖）
+  - `entry update` 默认 `--merge`（read-modify-write，避免 admin 的 `PUT` 全量替换清掉未提及字段）
+  - 输出模式 `table` / `json`（`json` **只输出 `data`**，不带信封）；退出码 `0/1/2/3`；错误文案 `HTTP <status> <msg>` 原样透出
+- **`contful mcp serve`（MCP Server，stdio）**
+  - 传输：`github.com/mark3labs/mcp-go v1.10.0`（新增依赖，见 `cli/go.mod`）；仅 stdio（本地进程）。
+  - **启动自检**：`GET /tokens/self` → 401/403/400 直接退出并在 stderr 给出可操作提示；200 则按
+    **静态注册表 ∩ 服务端 scopes ∩ `CONTFUL_MCP_ENABLE_PUBLISH`** 求交裁剪 `tools/list`。
+  - **15 个工具**（必做 9 + P1 6）：读 `list_schemas` `get_schema` `list_entries` `get_entry` `list_assets`
+    `get_entry_versions`\* `get_asset`\*；写 `create_entry` `update_entry` `upload_asset` `update_asset`\* `list_asset_folders`\*；
+    发布 `publish_entry` `unpublish_entry`\* `batch_publish`\*（\* = P1）。
+    默认启动（无 publish 开关、token=`read`+`write_draft`）可见 12 个（必做 8 + P1 4）。
+  - **publish 双闸，仅两闸**：Token 的 `publish` scope + `CONTFUL_MCP_ENABLE_PUBLISH=1`（默认 0，只认 `"1"`）。
+    开关关闭时被裁剪的工具**仍可调用**，返回说明性错误（`publish tools are not enabled in this MCP server (set CONTFUL_MCP_ENABLE_PUBLISH=1)`），
+    不是 `tool not found` 式的哑失败。
+  - `update_entry` = **read-modify-write**（先 GET 取 values、按字段合并、`null` = 从合并结果删键、再 PUT）；
+    **没有 `status` 入参**（传了就报错），发布只走 `publish_entry`。
+  - 写操作的返回**再 GET 一次**（admin 的 POST/PUT 响应 `values` 恒为空，直接返回会让 LLM 以为没写进去）。
+  - `populate` 客户端先校验（≤5 个字段名、1 跳）；`schema` 参数接受 UUID 或 slug（slug→id 缓存 TTL 60s，未命中报 `unknown schema: <v>`）；
+    列表不自动翻页；`_resolved` 的键可能根本不出现（资源已删/跨站）。
+  - 错误语义按 §6.6 翻译：缺 scope → `Permission denied: this token lacks the '<scope>' scope. Ask the user to re-issue the token with <scope> scope, or draft-only.`；
+    400/409/429 原样透出服务端 `msg`；不把 4xx 包装成成功。
+  - `X-Site-ID` 由服务端固定为 Token 绑定站点（不是工具参数）；`CONTFUL_SITE_ID` 与之冲突时启动失败。
+- **Console**：Token 创建/编辑弹窗新增 scope 区块（5 个 checkbox + 三枚预设「只读 / 自动化 / 内容编辑」+
+  「写类权限已含读取」置灰联动 + `schema_write` 二次确认），列表新增 `scopes` 列（Tag），9 个 locale 补键；
+  审计页展示 `actor_type` / `Token: <name>`。
+- **集成验收套件** `shell/itest_v1.9.sh`：覆盖 AC1–AC8、AC9–AC18、AC20–AC24、AC25–AC26 与 R1/R2/R4/R5/R6 可脚本化部分；
+  支持 `--phase`，不内嵌凭据（全从环境变量读），自建数据用 `itest-v190-` 前缀并在退出时通过 admin API 清理（不写 SQL）。
+- **文档**：`doc/cli-mcp.zh-CN.md` / `doc/cli-mcp.en.md`（CLI + MCP 快速开始、`.mcp.json` 示例、15 工具与 scope 速查、已知限制），
+  根 `README.md` 增加「CLI 与 MCP」一节。
+
+### Changed
+
+- `openapi`：`RequireRead` / `RequireWrite` 保留签名不变，但语义改为按 scope 判定（`RequireScope("read" | "write_draft")` 的别名）；
+  新增 `RequireScope(scope)` / `HasScope(tc, scope)`；`/configs`、`/graphql` 补 `read` 门禁。
+- `admin`：`GET /tokens` 等管理面接口对 Token 一律不可达（JWT-only 组），Token 只能通过 `/tokens/self` 看自己的元数据。
+- `AssetService.Upload` / `CreateFolder` 的 `userID` 参数改为 `*uuid.UUID`（Token 通道没有"责任人"时可为 NULL）。
+- 审计写入不再「取不到用户就跳过」：Token 上下文存在时必写行。
+
+### Fixed
+
+- Token 通道的写操作原本**无审计留痕**（旧逻辑取不到 `"user"` 就静默 return）——v1.9 起 Token 的每条写操作都有
+  `actor_type='token'` 的审计行（含 `created_by` 为 NULL 的 Token）。
+- `delete` 类权限缺口：`DELETE /content/entries/:id` 等接口挂的是权限串，本轮起同步受 `delete` scope 约束。
+- 修掉一处**审计 details 覆盖顺序**隐患：`;actor=token:<name>` 必须在默认 details 之后追加（`LogOption` 后者覆盖前者）。
+
+### Known Issues
+
+- **`expires_in_days` 是空操作**（既有）：Console 的 Token 表单提交 `expires_in_days`，而 admin 的
+  `APITokenCreate` 只认 `expires_time`，因此"有效期 365 天"这类设置不生效（需显式传 `expires_time`）。
+- **admin 的 Token 通道无限流**（既有架构缺口，F38）：本轮只靠 Token 可撤销 + 审计兜底，限流器排后续版本。
+- **`contful_audit_logs.data_signature` 恒为空**（既有）：`/integrity/verify?entity=audit_log` 的结论目前不可信。
+- **`version` 不因内容更新递增**（既有）：只有发布/取消发布才 `version++`，纯内容编辑只推进 `updated_time`；
+  任何用 `version` 做乐观锁的方案在内容编辑场景会失效（CLI 的 `push` 已改为 `version` + `updated_time` 双向比对）。
+- **清空「最后一个字段」不可表达**（既有）：admin 的 `PUT` 在 `values` 为空时跳过写值，故把条目最后一个字段
+  清空这一操作在 API 语义上无解（MCP 的 `update_entry` 会返回 `_notes` 说明）。
+- **MCP 的 `password` 字段不脱敏**：`get_entry` / `list_entries` 原样返回 `values` 里的密码字段（admin 的 GET 也不脱敏），
+  这些明文会进入 LLM 上下文。建议敏感字段不要放进 MCP 会话要读的模型，或用 `include_fields` / 独立模型隔离。
+- **MCP 工具集是启动期快照**：运行中在 Console 改动 Token 的 scope，MCP 不会重算 `tools/list`（重启生效）。
+- **站点冲突本地拦截的覆盖范围**：`pkg/api` 只在「Token 通道 + 已通过 `/tokens/self` 学到 Token 站点 + 显式给了 `site_id`」时本地拦截；
+  CLI 走 `rawapi`（schema 写侧）的路径由 `appCtx.checkSiteConflict` 复算一次；最终仍以服务端 403 兜底。
+  另外 MCP **不接受** `CONTFUL_SITE_ID` 覆盖 Token 绑定站点（冲突即启动失败），这是刻意的。
+- **MCP 的 `upload_asset` 只支持本地绝对路径**（stdio 本地场景）；远程 SSE/HTTP 与 Resources/Prompts 排后续版本。
+- **MCP 无删除能力**：`delete_entry` / `delete_asset` 本轮不暴露，误传的资源只能从 Console 删。
+- **Console 的 scope 门禁是快照**：Token 在 UI 上只影响后续请求；Token 的 scope 属于「服务端权威」，前端仅做展示与提交。
+- **`draft_autosave_interval` 清空不可表达**（既有）：schema 的该字段只能写入正整数，无法通过 API 清回 NULL。
+
+### Migration
+
+1. **先跑 SQL**：`psql -f db/upgrade_v1.9.0_token_scopes.sql`
+   - 幂等（`ADD COLUMN IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`），**不含任何 UPDATE**；
+   - 存量 Token 的 `scopes` 由列默认值 `'["read"]'` 得到 —— 能力集合与 v1.8.0 一致（零权限膨胀）；
+   - 存量审计行 `actor_type='user'`、`actor_id IS NULL`（语义 = 见 `user_id`），无需回填。
+2. **再上新二进制**（admin / openapi / console）。
+3. **需要写能力的 Token**：到 Console → API Token 编辑，勾上 `write_draft` / `publish` / `delete` / `schema_write`
+   （写类会自动补 `read`；已撤销/已过期的 Token 需先 regenerate 再重签）。
+4. **CLI / MCP 使用方**：
+   - 设置 `CONTFUL_BASE_URL` + `CONTFUL_TOKEN`（`ctf_` 前缀，**JWT 会话不能用于 MCP**）；
+   - 需要发布能力时 **同时**满足：Token 带 `publish` scope **且** `CONTFUL_MCP_ENABLE_PUBLISH=1`（默认 0）；
+   - 建议先跑 `./shell/itest_v1.9.sh` 验一遍（见脚本头部说明）。
+
 ## [1.8.0] - 2026-12-17
 
 > 本版本聚焦「**media（媒体）字段类型 P0 单选闭环**」：写侧强校验 → 落值 → 读侧展开（admin / OpenAPI REST / GraphQL）

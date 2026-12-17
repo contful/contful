@@ -230,29 +230,6 @@ func TestSiteConflictServerEnforced(t *testing.T) {
 	}
 }
 
-// TestMCPCommandIsSkeleton E4 只落 MCP 命令骨架：--help 可用，serve 明确报 not implemented (E5)。
-func TestMCPCommandIsSkeleton(t *testing.T) {
-	f := newFakeAdmin(t)
-	srv := newTestServer(t, f)
-	cfg := filepath.Join(t.TempDir(), "config.yaml")
-
-	code, out, errOut := runCLI(t, srv, cfg, "mcp", "--help")
-	if code != 0 {
-		t.Fatalf("mcp --help 应退出码 0，实际 %d（stderr=%s）", code, errOut)
-	}
-	if !strings.Contains(out, "serve") {
-		t.Fatalf("mcp --help 应列出 serve 子命令：%s", out)
-	}
-
-	code, _, errOut = runCLI(t, srv, cfg, "mcp", "serve")
-	if code == 0 {
-		t.Fatal("mcp serve 在 E4 应返回非 0 退出码")
-	}
-	if !strings.Contains(errOut, "not implemented (E5)") {
-		t.Fatalf("mcp serve 应提示 not implemented (E5)：%s", errOut)
-	}
-}
-
 // TestConfigCommands config get/set/list 与错误键。
 func TestConfigCommands(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
