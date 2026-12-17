@@ -642,12 +642,13 @@ func TestSchemaImportSiteConflict(t *testing.T) {
 //
 // 边界场景：文件里**删掉**了服务端已有的 draft_autosave_interval / field.config。
 //
-// 两类清空的能力不同，断言也分开：
-//   - `config/validation/display`（*JSONB）→ 发 `{}` 能真清空，且再导出不再有差异；
-//   - `draft_autosave_interval`（*int）→ 服务端 null 与"缺省"不可区分（service 里
-//     `if req.X != nil`），清不掉 → **不能进 patch**，否则每次 import 都空转一次 PUT。
+// v1.9.3（方案 B）起两类清空**都能表达**，统一用 `null`：
+//   - `config/validation/display` → 发 `null`，admin 落 `{}`（列 NOT NULL）；
+//   - `draft_autosave_interval` → 发 `null`，admin 落 NULL。
 //
-// 无论哪种，**重复 import 都不该反复写**（PRD §8.5「仅当字段差异存在时」）。
+// 所以第一次 import 必须**真的清掉**这两个值，第二次必须零 PUT。
+//
+// v1.9.1 的 workaround（`draft_autosave_interval` 清不掉 → 不进 patch、只记 kept）已撤销。
 func TestSchemaImportClearDiffConverges(t *testing.T) {
 	f := newFakeAdmin(t)
 	srv := newTestServer(t, f)
@@ -685,16 +686,22 @@ fields:
 	}
 	putsAfterFirst := len(f.requestsOf("PUT", "/admin/api/v1/content/schemas"))
 
-	// config（*JSONB）必须真的被清空：发的是 {} 而不是 null
+	// config 必须真的被清空（admin 侧落 `{}`，NOT NULL 列落不了 NULL）
 	if got := f.schemaOf("schema-article"); len(got.Fields[2].Config) != 0 {
-		t.Fatalf("cover 的 config 应被清空（`{}` 而非 null），实际：%v", got.Fields[2].Config)
+		t.Fatalf("cover 的 config 应被清空，实际：%v", got.Fields[2].Config)
 	}
-	// draft_autosave_interval（*int）服务端清不掉 —— 不许再用 null 空转
-	if got := f.schemaOf("schema-article"); got.DraftAutosaveInterval == nil || *got.DraftAutosaveInterval != 30 {
-		t.Fatalf("draft_autosave_interval 服务端清不掉，应保持 30：%v", got.DraftAutosaveInterval)
+	// draft_autosave_interval 现在也清得掉（发 null → 落 NULL）
+	if got := f.schemaOf("schema-article"); got.DraftAutosaveInterval != nil {
+		t.Fatalf("draft_autosave_interval 应被清空成 NULL，实际：%v", *got.DraftAutosaveInterval)
 	}
 	if puts := f.requestsOfExact("PUT", "/admin/api/v1/content/schemas/schema-article"); len(puts) != 1 {
 		t.Fatalf("第一次 import 应只发 1 次 schema PUT（字段级另算），实际 %d 次", len(puts))
+	}
+	// 那次 PUT 的请求体里，清空必须是 null（不是 0、不是空串）
+	putBody := f.requestsOfExact("PUT", "/admin/api/v1/content/schemas/schema-article")[0].Body
+	value, present := putBody["draft_autosave_interval"]
+	if !present || value != nil {
+		t.Fatalf("清空应发 null（present=%v value=%v），实际请求体：%v", present, value, putBody)
 	}
 
 	if code, _, errOut := runCLI(t, srv, cfg, "schema", "import", path, "--json"); code != 0 {
@@ -702,7 +709,7 @@ fields:
 	}
 	putsAfterSecond := len(f.requestsOf("PUT", "/admin/api/v1/content/schemas"))
 	if putsAfterSecond != putsAfterFirst {
-		t.Fatalf("重复 import 不收敛：又发了 %d 次 PUT（服务端清不掉 null，差异永远存在）",
+		t.Fatalf("重复 import 不收敛：又发了 %d 次 PUT",
 			putsAfterSecond-putsAfterFirst)
 	}
 }

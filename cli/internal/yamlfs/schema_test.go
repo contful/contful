@@ -127,8 +127,8 @@ func TestSchemaMetaDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaMetaDiff: %v", err)
 	}
-	if diff.Changed() || len(diff.Patch) != 0 || len(diff.Kept) != 0 {
-		t.Fatalf("无差异时不应返回 patch/kept：%+v", diff)
+	if diff.Changed() || len(diff.Patch) != 0 {
+		t.Fatalf("无差异时不应返回 patch：%+v", diff)
 	}
 
 	doc.Name = "新名字"
@@ -155,9 +155,12 @@ func TestSchemaMetaDiff(t *testing.T) {
 	}
 }
 
-// TestSchemaMetaDiffUnclearableInterval 服务端表达不了清空的项（*int → null 清不掉）：
-// 不进 patch、只进 kept，否则每次 import 都算出同一个差异 → 永不收敛。
-func TestSchemaMetaDiffUnclearableInterval(t *testing.T) {
+// TestSchemaMetaDiffClearInterval 清空 `draft_autosave_interval` 现在**能表达**（v1.9.3）：
+// 文件里删掉这一项 → patch 里发 `null` → admin 侧 `Optional[int]` 落 NULL。
+//
+// v1.9.1 的 workaround（记 kept、绝不进 patch）已撤销 —— 那时服务端 `*int` 的 null
+// 与「缺省」不可区分，清不掉；现在类型系统能表达了。
+func TestSchemaMetaDiffClearInterval(t *testing.T) {
 	interval := 30
 	remote := sampleSchema()
 	remote.DraftAutosaveInterval = &interval
@@ -172,22 +175,37 @@ func TestSchemaMetaDiffUnclearableInterval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaMetaDiff: %v", err)
 	}
-	if diff.Changed() {
-		t.Fatalf("不可清空项不应进 patch：%v", diff.Patch)
+	if !diff.Changed() {
+		t.Fatal("清空应进 patch（现在能表达了）")
 	}
-	if len(diff.Kept) != 1 || diff.Kept[0] != "draft_autosave_interval" {
-		t.Fatalf("应记为 kept：%v", diff.Kept)
+	value, ok := diff.Patch["draft_autosave_interval"]
+	if !ok {
+		t.Fatalf("patch 里缺 draft_autosave_interval：%v", diff.Patch)
+	}
+	if value != nil {
+		t.Fatalf("清空必须发 null，实际 %#v", value)
 	}
 
-	// 改成别的值是能生效的（就地改值）
+	// 就地改值同样进 patch
 	other := 60
 	doc.DraftAutosaveInterval = &other
 	diff, err = SchemaMetaDiff(remote, doc)
 	if err != nil {
 		t.Fatalf("SchemaMetaDiff: %v", err)
 	}
-	if diff.Patch["draft_autosave_interval"] != 60 || len(diff.Kept) != 0 {
+	if diff.Patch["draft_autosave_interval"] != 60 {
 		t.Fatalf("改值应进 patch：%+v", diff)
+	}
+
+	// 0 是合法值，不是清空
+	zero := 0
+	doc.DraftAutosaveInterval = &zero
+	diff, err = SchemaMetaDiff(remote, doc)
+	if err != nil {
+		t.Fatalf("SchemaMetaDiff: %v", err)
+	}
+	if diff.Patch["draft_autosave_interval"] != 0 {
+		t.Fatalf("0 应作为值发出去：%+v", diff)
 	}
 }
 
@@ -230,9 +248,11 @@ func TestFieldDiff(t *testing.T) {
 	}
 }
 
-// TestFieldDiffClearUsesEmptyObject 清空 config/validation/display 要发 `{}` 而不是 null
-// （*JSONB 的 null 在服务端等于"不改"，发 null 会永不收敛）。
-func TestFieldDiffClearUsesEmptyObject(t *testing.T) {
+// TestFieldDiffClearSendsNull 清空 config/validation/display 统一发 `null`（v1.9.3）。
+//
+// admin 侧这三个字段是 `Optional[JSONB]`：`null` → 落 `{}`（三列 NOT NULL），
+// 所以 CLI 只管发 null —— 「清空」在整个 API 上只有 null 一个表达。
+func TestFieldDiffClearSendsNull(t *testing.T) {
 	remote := &api.Field{
 		ID:        "field-3",
 		Name:      "cover",
@@ -252,18 +272,18 @@ func TestFieldDiffClearUsesEmptyObject(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s 应进 patch：%v", key, diff.Patch)
 		}
-		if raw == nil {
-			t.Fatalf("%s 不能发 null（服务端清不掉，会永不收敛）", key)
+		if raw != nil {
+			t.Fatalf("%s 清空应发 null，实际 %#v", key, raw)
 		}
-		asMap, ok := raw.(map[string]any)
-		if !ok || len(asMap) != 0 {
-			t.Fatalf("%s 应发空对象 {}：%#v", key, raw)
-		}
+	}
+	if _, ok := diff.Patch["validation"]; ok {
+		t.Fatalf("两侧都没有 validation，不该进 patch：%v", diff.Patch)
 	}
 }
 
-// TestFieldDiffUnclearableDefaultValue default_value / conditional_display 的 null 清不掉 → kept。
-func TestFieldDiffUnclearableDefaultValue(t *testing.T) {
+// TestFieldDiffClearDefaultValueAndConditionalDisplay 这两项的 null 清空同样能表达了（v1.9.3）：
+// 进 patch 发 null（admin 侧落 NULL），不再记 kept。
+func TestFieldDiffClearDefaultValueAndConditionalDisplay(t *testing.T) {
 	remote := &api.Field{
 		ID:                 "field-1",
 		Name:               "title",
@@ -278,11 +298,142 @@ func TestFieldDiffUnclearableDefaultValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FieldDiff: %v", err)
 	}
-	if diff.Changed() {
-		t.Fatalf("不可清空项不应进 patch：%v", diff.Patch)
+	if !diff.Changed() {
+		t.Fatal("清空应进 patch")
 	}
-	if len(diff.Kept) != 2 {
-		t.Fatalf("应记 2 项 kept：%v", diff.Kept)
+	for _, key := range []string{"default_value", "conditional_display"} {
+		raw, ok := diff.Patch[key]
+		if !ok {
+			t.Fatalf("%s 应进 patch：%v", key, diff.Patch)
+		}
+		if raw != nil {
+			t.Fatalf("%s 清空应发 null，实际 %#v", key, raw)
+		}
+	}
+	if got := strings.Join(diff.Keys(), ","); got != "conditional_display,default_value" {
+		t.Fatalf("Keys 应有序：%q", got)
+	}
+}
+
+// TestFieldDiffEmptyObjectEqualsAbsentForJSONBColumns config / validation / display
+// 三列：`{}` 与「没有」等价（两侧同口径归一化）。
+//
+// 为什么必须等价：这三列的文件形态是 `map[string]any` + `omitempty`，yaml.v3 会把空 map
+// 整个吃掉 —— 服务端 `{}` 导出后文件里根本没有这个键。若把 `{}` 当「有值」，
+// 每轮导出→导入都会算出一次不消失的差异（永不收敛）。
+func TestFieldDiffEmptyObjectEqualsAbsentForJSONBColumns(t *testing.T) {
+	remote := &api.Field{
+		ID: "field-1", Name: "title", Label: "标题", FieldType: "text",
+		Config: map[string]any{}, Validation: map[string]any{}, Display: map[string]any{},
+	}
+	file := &FieldFile{
+		Name: "title", Label: "标题", FieldType: "text",
+		Config: map[string]any{}, Validation: map[string]any{},
+	}
+	diff, err := FieldDiff(remote, file)
+	if err != nil {
+		t.Fatalf("FieldDiff: %v", err)
+	}
+	if diff.Changed() {
+		t.Fatalf("JSONB 三列的空对象与缺省应等价（否则永不收敛）：%v", diff.Patch)
+	}
+}
+
+// TestFieldDiffEmptyObjectIsAValueForNullableColumns default_value / conditional_display
+// 两列：`{}` 是**合法值**（「默认值是个空对象」），不是清空。
+//
+// 与上面三列的区别：这两个字段在 FieldFile 里是 `any`，yaml.v3 **不**省略 `any` 里的
+// 空 map（`default_value: {}` 原样往返）→ `{}` 能被表达，就不该被当成清空吃掉
+// （否则「默认值为空对象」又会变成不可表达 —— 正是 v1.9.3 在治的病）。
+func TestFieldDiffEmptyObjectIsAValueForNullableColumns(t *testing.T) {
+	remote := &api.Field{
+		ID: "field-1", Name: "title", Label: "标题", FieldType: "text",
+		// 服务端存着 `{}`：文件里没写 → 用户就是要清空它
+		DefaultValue:       map[string]any{},
+		ConditionalDisplay: map[string]any{},
+	}
+	file := &FieldFile{Name: "title", Label: "标题", FieldType: "text"}
+
+	diff, err := FieldDiff(remote, file)
+	if err != nil {
+		t.Fatalf("FieldDiff: %v", err)
+	}
+	for _, key := range []string{"default_value", "conditional_display"} {
+		raw, ok := diff.Patch[key]
+		if !ok {
+			t.Fatalf("%s 应进 patch（文件里没有 = 清空）：%v", key, diff.Patch)
+		}
+		if raw != nil {
+			t.Fatalf("%s 清空应发 null，实际 %#v", key, raw)
+		}
+	}
+
+	// 反向：文件里写了 `{}` → 就是「值为空对象」，不该被当成清空
+	file.DefaultValue = map[string]any{}
+	file.ConditionalDisplay = map[string]any{}
+	diff, err = FieldDiff(remote, file)
+	if err != nil {
+		t.Fatalf("FieldDiff: %v", err)
+	}
+	if diff.Changed() {
+		t.Fatalf("两侧都是 `{}` 时不该有差异：%v", diff.Patch)
+	}
+
+	// 文件写 `{}`、服务端没有 → 补丁必须是 **`{}`**（不是 null，否则把值清掉了）
+	remote2 := &api.Field{ID: "field-1", Name: "title", Label: "标题", FieldType: "text"}
+	diff, err = FieldDiff(remote2, file)
+	if err != nil {
+		t.Fatalf("FieldDiff: %v", err)
+	}
+	for _, key := range []string{"default_value", "conditional_display"} {
+		raw, ok := diff.Patch[key]
+		if !ok {
+			t.Fatalf("%s 应进 patch：%v", key, diff.Patch)
+		}
+		asMap, isMap := raw.(map[string]any)
+		if !isMap || len(asMap) != 0 {
+			t.Fatalf("%s 应发空对象 {}（不是 null），实际 %#v", key, raw)
+		}
+	}
+}
+
+// TestDefaultValueEmptyObjectSurvivesRoundTrip `default_value: {}` 必须能导出→导入往返
+// （这是上面那条「`{}` 是合法值」的前提；yaml.v3 对 `any` 字段里的空 map 不省略）。
+func TestDefaultValueEmptyObjectSurvivesRoundTrip(t *testing.T) {
+	remote := &api.Field{
+		ID: "field-1", Name: "title", Label: "标题", FieldType: "json",
+		DefaultValue:       map[string]any{},
+		ConditionalDisplay: map[string]any{},
+	}
+	doc, err := EncodeSchema(&api.Schema{
+		ID: "schema-1", Name: "文章", Slug: "article", Kind: "collection",
+		Fields: []api.Field{*remote},
+	})
+	if err != nil {
+		t.Fatalf("EncodeSchema: %v", err)
+	}
+	raw, err := doc.Bytes()
+	if err != nil {
+		t.Fatalf("Bytes: %v", err)
+	}
+	if !strings.Contains(string(raw), "default_value: {}") {
+		t.Fatalf("空对象默认值被 YAML 省掉了（会被 next import 当成清空）：\n%s", raw)
+	}
+	decoded, err := DecodeSchema(raw)
+	if err != nil {
+		t.Fatalf("DecodeSchema: %v", err)
+	}
+	if len(decoded.Fields) != 1 {
+		t.Fatalf("字段数不符：%d", len(decoded.Fields))
+	}
+	file := decoded.Fields[0]
+	// 往返之后必须零差异 —— 否则「默认值是空对象」在文件里活不过一轮
+	diff, err := FieldDiff(remote, &file)
+	if err != nil {
+		t.Fatalf("FieldDiff: %v", err)
+	}
+	if diff.Changed() {
+		t.Fatalf("空对象默认值往返后出现差异：%v", diff.Patch)
 	}
 }
 
