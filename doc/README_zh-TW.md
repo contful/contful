@@ -1,8 +1,21 @@
 # Contful
 
-> 🏠 [返回首頁](../README.md) &nbsp;|&nbsp; 🇨🇳 [简体中文](README_zh-CN.md) &nbsp;|&nbsp; 🇭🇰 [繁體中文](README_zh-TW.md) &nbsp;|&nbsp; 🇺🇸 [English](README_en.md) &nbsp;|&nbsp; 🇰🇷 [한국어](README_ko.md) &nbsp;|&nbsp; 🇯🇵 [日本語](README_ja.md)
+> 🏠 [返回首頁](../README.md) &nbsp;|&nbsp; 🇨🇳 [简体中文](README_zh-CN.md) &nbsp;|&nbsp; 🇭🇰 [繁體中文](README_zh-TW.md) &nbsp;|&nbsp; 🇺🇸 [English](README_en.md) &nbsp;|&nbsp; 🇰🇷 [한국어](README_ko.md) &nbsp;|&nbsp; 🇯🇵 [日本語](README_ja.md) &nbsp;|&nbsp; 🇪🇸 [Español](README_es.md) &nbsp;|&nbsp; 🇧🇷 [Português](README_pt.md) &nbsp;|&nbsp; 🇷🇺 [Русский](README_ru.md) &nbsp;|&nbsp; 🇮🇷 [فارسی](README_fa.md)
 
 開源 Headless CMS，支援多站點管理。
+
+## 功能特性
+
+- **內容建模**：內容模型（集合 / 單條）+ 13 種欄位類型（文字、富文字、數字、布林、日期、日期時間、郵箱、URL、JSON、列舉、**關聯**、媒體、密碼），欄位支援預設值、校驗、條件顯示與拖拽排序
+- **關聯關係**：`relation` 欄位可跨模型單選/多選；REST 與 GraphQL 均支援讀側一次展開被引用條目摘要（`?populate=`，1 跳、最多 5 欄位），並提供反向引用查詢與級聯刪除保護
+- **發布流轉**：草稿 / 已發布 / 已歸檔三態狀態機，跨「已發布」邊界的寫操作統一受 `entry:publish` 權限約束；支援定時發布 / 定時下架與批量發布、批量下架、批量刪除
+- **媒體庫**：資料夾樹 + 圖片尺寸識別 + 5 種儲存驅動（本地 / S3 / 阿里雲 OSS / 騰訊雲 COS / 華為雲 OBS）
+- **權限體系**：RBAC 角色 + 10 組 27 項細粒度權限，權限中繼資料可由介面維護，前端路由級守衛
+- **安全**：JWT 雙 Token、登入密碼非對稱加密 + 一次性防重放、MFA（TOTP + 恢復碼）、`crypto_mode` 支援國際演算法（RSA/SHA-256/AES-256-GCM）與國密（SM2/SM3/SM4-GCM）、登入限流、資料完整性簽章
+- **開放能力**：Open API 提供 REST 內容讀取（**目前只讀**）與 **GraphQL**（依內容模型動態產生 schema）；API Token（依站點簽發、可設過期、可撤銷/重新產生）；Webhook 事件通知（`content.*` 5 類事件、HMAC 簽章、失敗重試）
+- **多站點**：單實例管理多個站點，內容 / 媒體 / Token / 稽核按站點隔離（`X-Site-ID`），站點級 locale 與時區
+- **國際化**：控制台 9 種語言（中/英/日/韓/西/葡/俄/波斯/法），條目支援 locale 標記
+- **維運**：系統設定中心（鍵值 + 類型 + 公開/系統標記）、快取依站點 / 模型失效、儀表板統計、Admin `/health` + `/ready`
 
 ## 技術棧
 
@@ -52,8 +65,8 @@ contful/
 
 ```bash
 # 1. 建構映像檔（在 contful/ 目錄執行）
-docker build -f docker/Dockerfile.console -t contful/console:pg-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-amd64-latest .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
 
 # 2. 編輯設定檔
 #    - conf/console.yaml   # Console 服務設定
@@ -120,13 +133,13 @@ psql -h <host> -U <user> -d contful -f db/init_pg.sql
 
 ```bash
 # PostgreSQL 版本（預設）
-docker build -f docker/Dockerfile.console -t contful/console:pg-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-amd64-latest .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
 
 
 # ARM64 平台
-docker build -f docker/Dockerfile.console -t contful/console:pg-arm64 --platform linux/arm64 .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-arm64 --platform linux/arm64 .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
 ```
 
 > **注意**：建構命令在 `contful/` 目錄執行。使用 `--platform` 參數交叉編譯時，`TARGETOS` 和 `TARGETARCH` 會自動適配。
@@ -137,7 +150,7 @@ docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-arm64 --platform
 |------|--------|------|
 | Console | 3000 | Vue 管理後台（開發模式） / 80（Docker） |
 | Admin API | 9080 | 管理後台 API |
-| Open API | 8080 | 內容 API，可水平擴展 |
+| Open API | 8080 | 內容 API（REST + GraphQL，**目前只讀**），可水平擴展 |
 
 ## 站點預設設定
 

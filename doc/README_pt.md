@@ -1,9 +1,22 @@
 <!-- Português (Brasil) -->
 # Contful
 
-> 🏠 [Back to root](../README.md) &nbsp;|&nbsp; 🇨🇳 [简体中文](README_zh-CN.md) &nbsp;|&nbsp; 🇭🇰 [繁體中文](README_zh-TW.md) &nbsp;|&nbsp; 🇺🇸 [English](README_en.md) &nbsp;|&nbsp; 🇰🇷 [한국어](README_ko.md) &nbsp;|&nbsp; 🇯🇵 [日本語](README_ja.md)
+> 🏠 [Back to root](../README.md) &nbsp;|&nbsp; 🇨🇳 [简体中文](README_zh-CN.md) &nbsp;|&nbsp; 🇭🇰 [繁體中文](README_zh-TW.md) &nbsp;|&nbsp; 🇺🇸 [English](README_en.md) &nbsp;|&nbsp; 🇰🇷 [한국어](README_ko.md) &nbsp;|&nbsp; 🇯🇵 [日本語](README_ja.md) &nbsp;|&nbsp; 🇪🇸 [Español](README_es.md) &nbsp;|&nbsp; 🇧🇷 [Português](README_pt.md) &nbsp;|&nbsp; 🇷🇺 [Русский](README_ru.md) &nbsp;|&nbsp; 🇮🇷 [فارسی](README_fa.md)
 
 Open source Headless CMS with multi-site management support.
+
+## Funcionalidades
+
+- **Modelagem de conteúdo**: modelos de conteúdo (coleção / único) com 13 tipos de campo (texto, texto rico, número, booleano, data, data-hora, email, URL, JSON, enum, **relação**, mídia, senha); os campos suportam valor padrão, validação, exibição condicional e ordenação por arrastar e soltar
+- **Relacionamentos**: campos `relation` referenciam entre modelos (único / múltiplo); REST e GraphQL expandem os resumos das entradas referenciadas em uma única leitura (`?populate=`, 1 salto, até 5 campos), com consulta de referências inversas e proteção contra exclusão em cascata
+- **Fluxo de publicação**: máquina de estados rascunho / publicado / arquivado; as escritas que cruzam a fronteira de «publicado» estão sujeitas à permissão `entry:publish`; suporta publicação/despublicação agendada e publicação/despublicação/exclusão em lote
+- **Biblioteca de mídia**: árvore de pastas, detecção de dimensões de imagem, 5 drivers de armazenamento (Local / S3 / Aliyun OSS / Tencent COS / Huawei OBS)
+- **Permissões**: funções RBAC com 10 grupos e 27 permissões granulares, metadados de permissão mantidos pela UI, guardas de rota no frontend
+- **Segurança**: duplo token JWT, senha de login criptografada de forma assimétrica com anti-replay de uso único, MFA (TOTP + códigos de recuperação), `crypto_mode` alternando algoritmos internacionais (RSA/SHA-256/AES-256-GCM) e nacionais chineses (SM2/SM3/SM4-GCM), limitação de taxa no login, assinatura de integridade de dados
+- **Capacidades abertas**: a Open API oferece leitura de conteúdo REST (**somente leitura por enquanto**) e **GraphQL** (esquema gerado dinamicamente a partir dos modelos de conteúdo); API Tokens (emitidos por site, com expiração, revogáveis/regeneráveis); Webhooks (`content.*` 5 tipos de evento, assinatura HMAC, novas tentativas)
+- **Multi-site**: gerencie vários sites em uma instância; conteúdo / mídia / tokens / auditoria isolados por site (`X-Site-ID`); locale e fuso horário por site
+- **i18n**: console em 9 idiomas (zh-CN / en-US / ja-JP / ko-KR / es-ES / pt-BR / ru-RU / fa-IR / fr-FR); entradas com marcador de locale
+- **Operação**: central de configuração do sistema (chave-valor + tipo + marcação público/sistema), invalidação de cache por site / por modelo, estatísticas do painel, Admin `/health` + `/ready`
 
 ## Tech Stack
 
@@ -53,8 +66,8 @@ Log in to the admin dashboard with the following credentials after first deploym
 
 ```bash
 # 1. Build images (execute in contful/ directory)
-docker build -f docker/Dockerfile.console -t contful/console:pg-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-amd64-latest .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
 
 # 2. Edit configuration files
 #    - conf/console.yaml   # Console service config
@@ -121,13 +134,13 @@ psql -h <host> -U <user> -d contful -f db/init_pg.sql
 
 ```bash
 # PostgreSQL version (default)
-docker build -f docker/Dockerfile.console -t contful/console:pg-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-amd64-latest .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
 
 
 # ARM64 platform
-docker build -f docker/Dockerfile.console -t contful/console:pg-arm64 --platform linux/arm64 .
-docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-arm64 --platform linux/arm64 .
+docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
 ```
 
 > **Note**: Build commands are executed in the `contful/` directory. When cross-compiling with `--platform`, `TARGETOS` and `TARGETARCH` are automatically configured.
@@ -138,7 +151,7 @@ docker build -f docker/Dockerfile.openapi -t contful/openapi:pg-arm64 --platform
 |---------|------|-------------|
 | Console | 3000 | Vue admin dashboard (dev mode) / 80 (Docker) |
 | Admin API | 9080 | Admin dashboard API |
-| Open API | 8080 | Content API, horizontally scalable |
+| Open API | 8080 | API de conteúdo (REST + GraphQL, **somente leitura por enquanto**), escalável horizontalmente |
 
 ## Site Default Configuration
 
