@@ -39,6 +39,16 @@ type tokenValidator interface {
 	TouchLastUsed(ctx context.Context, t *model.APIToken, ip string)
 }
 
+// tokenRateLimiter Token 通道（按 token id）限流接口（v1.9.1 ②，F38）。
+//
+// 抽成接口的两个理由：
+//  1. 限流判定要有**注入点**——*RateLimiter 依赖 Redis，单测注入 fake 才能覆盖
+//     「超限 429 / 未超限放行 / Redis 故障 fail-open」三条分支（本包不许引 miniredis）；
+//  2. 契约要显式：err != nil 表示「限流器不可用」，调用方**必须 fail-open（放行）**。
+type tokenRateLimiter interface {
+	AllowToken(ctx context.Context, tokenID uuid.UUID) (bool, error)
+}
+
 // TokenOrJWT 双通道鉴权分派（v1.9，arch §5.2）。
 //
 //	Authorization 去掉 "Bearer " 后以 ctf_ 开头 → Token 通道（tokenAuth）
@@ -46,7 +56,10 @@ type tokenValidator interface {
 //
 // JWT 路径 bit-for-bit 不变的关键：这里调用的是**同一个 JWTAuth(getter)** 闭包，
 // 一行 JWT 逻辑都没有被复制或改写（arch §5.8 J1/J2/J3）。
-func TokenOrJWT(getter claimsGetter, tokens tokenValidator) gin.HandlerFunc {
+//
+// limiter（v1.9.1 ②）只作用于 Token 通道，且**在鉴权成功之后**才判定（限流键是
+// token id，只有通过校验才拿得到）。传 nil 等于不限流（单测 / 裁剪构建）。
+func TokenOrJWT(getter claimsGetter, tokens tokenValidator, limiter tokenRateLimiter) gin.HandlerFunc {
 	jwt := JWTAuth(getter) // ← 既有函数，原样取用
 	return func(c *gin.Context) {
 		raw := bearerRaw(c) // "" 表示缺头 / 格式不对 / 空 token
@@ -55,7 +68,7 @@ func TokenOrJWT(getter claimsGetter, tokens tokenValidator) gin.HandlerFunc {
 			jwt(c)
 			return
 		}
-		tokenAuth(c, tokens)
+		tokenAuth(c, tokens, limiter)
 	}
 }
 
@@ -75,7 +88,7 @@ func bearerRaw(c *gin.Context) string {
 // tokenAuth Token 分支（arch §5.2）。
 //
 // 不写 claims、不写 "user"：Token 通道绝不伪造人类身份。
-func tokenAuth(c *gin.Context, tokens tokenValidator) {
+func tokenAuth(c *gin.Context, tokens tokenValidator, limiter tokenRateLimiter) {
 	if tokens == nil {
 		// 未注入（单测 / 裁剪构建）→ fail-closed
 		abort401(c, "token auth is not configured")
@@ -92,6 +105,27 @@ func tokenAuth(c *gin.Context, tokens tokenValidator) {
 		log.Debug().Err(err).Str("token_prefix", truncateToken(raw)).Msg("invalid token (admin channel)")
 		abort401(c, "invalid token")
 		return
+	}
+
+	// Token 通道限流（v1.9.1 ②，F38）：按 **token id** 而不是 IP。
+	//
+	// 为什么在这里（而不是一个独立的 gin 中间件）：
+	//   - 限流键是 token id，只有 ValidateForAuth 通过之后才拿得到；
+	//   - 越早拒越好：被限流的请求不该再走站点绑定、写上下文、写 last_used。
+	// 顺序契约：鉴权失败（401）优先于限流（429）—— 无效 token 不该消耗窗口配额。
+	// fail-open：AllowToken 返回 err（Redis 挂）时放行，限流不能把通道打死。
+	if limiter != nil {
+		allowed, lerr := limiter.AllowToken(c.Request.Context(), tok.ID)
+		switch {
+		case lerr != nil:
+			// fail-open：限流器不可用（Redis 挂）时放行，只记日志
+			log.Warn().Err(lerr).Str("token_id", tok.ID.String()).
+				Msg("token rate limiter unavailable, allowing request (fail-open)")
+		case !allowed:
+			log.Debug().Str("token_id", tok.ID.String()).Msg("token rate limit exceeded (admin channel)")
+			abortTokenRateLimit(c, tokenRateLimitExceededMsg)
+			return
+		}
 	}
 
 	// 站点绑定（arch §5.4）：

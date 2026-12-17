@@ -5,6 +5,82 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.9.1] - 2026-12-18
+
+> 本版本是 **v1.9.0 的缺陷收口**：把 `[1.9.0]` 的 Known Issues 里的 4 条（`expires_in_days` 空操作 /
+> admin Token 通道无限流 / `version` 不因内容更新递增 / 清空「最后一个字段」不可表达）与 1 条安全缺口
+> （MCP `password` 字段不脱敏）全部修掉。**无新功能、零 DDL、零表结构 / 枚举变更**。
+>
+> ⚠️ **升级前提不变**：仍须先执行 `db/upgrade_v1.9.0_token_scopes.sql`（v1.9.0 的 DDL）；v1.9.1 本身**没有新 DDL**。
+
+### ⚠️ 行为变化（升级前必读）
+
+1. **`expires_in_days` 由「空操作」变为生效**：`POST /admin/api/v1/tokens` 传 `expires_in_days: 30` →
+   `expires_time = now + 30 天`（此前该字段被 gin 静默忽略，实际签发出的是**永久** Token）。
+   `0` = 永久；`< 0` → `400 invalid expires_in_days: must be >= 0 (0 = never expires)`；与 `expires_time` 同时给 →
+   **以 `expires_time` 为准**（绝对值更精确）。`PUT /tokens/:id` 同理：不传 = 不动、`0` = 切成永久、`> 0` = 从当前时刻重算。
+   → Console 里以前「选 30 天却拿到永久」的存量 Token **不会自动修正**（它们本来就是永久），需要重新编辑一次有效期。
+2. **`PUT /content/entries/:id` 传 `"values": {}` 从 no-op 变为「清空该条目的全部字段值」**
+   （缺省 `values` 或传 `null` 仍是「不动字段值」）。任何「无条件回发 `values: {}`」的自研脚本会开始清空字段值。
+3. **`version` 随内容更新递增**：字段值 / `seo_title` / `seo_description` / `seo_keywords` / `sort_weight` / `locale`
+   真的变了 → `version++`（此前只在发布 / 取消发布时递增）。仅 status 流转不涨；进入已发布态仍只 +1
+   （同一请求里「发布 + 改内容」不重复加）。`version_history` **不变**（仍是发布流水）。
+   → 依赖「改内容后 version 不动」的断言 / 脚本需要更新（本项目内 CLI `push` 的假服务端与
+   `TestPullPushRoundTrip` 断言已同步）。
+4. **admin Token 通道默认限流 60 次/分钟/token**（按 token id 的 Redis ZSET 滑动窗口）：
+   超限 → `429 {"code":429,"msg":"token rate limit exceeded: this token is sending too many requests, retry later"}`；
+   Redis 不可用时 **fail-open**（放行，只记日志）。旋钮：`CONTFUL_ADMIN_TOKEN_RATE_LIMIT`（正整数；空 / 非数字 / `<= 0` 回落 60）。
+   **JWT 通道不受影响**（限流只在 Token 鉴权成功分支内判定）。
+
+### Added
+
+- `admin`：`model.CodeTooManyRequests = 429`；API Token 的 `expires_in_days` 入参（`APITokenCreate` / `APITokenUpdate`）
+  与 `model.ResolveExpiresTime(now, current, expiresInDays, expiresTime)`（创建 / 更新共用的唯一归一点）。
+- `admin/internal/middleware`：`RateLimiter.AllowToken(ctx, tokenID)`（Token 通道限流，key = `ratelimit:admin:token:<tokenID>`）、
+  `RateLimiter.TokenRateLimit(max, window) gin.HandlerFunc`（需要给某条路由单独加更严阈值时的公开入口）、
+  共用滑动窗口核心 `allowByKey`；`tokenRateLimiter` 接口（单测注入 fake，不依赖 Redis）。
+- 配置旋钮 `CONTFUL_ADMIN_TOKEN_RATE_LIMIT`（每 token 每分钟请求数，默认 60）。
+- `cli`（MCP）：`CONTFUL_MCP_REDACT_PASSWORD`（**默认开**，只认 `"0"` 关闭）+ 基于 schema 的 password 字段脱敏
+  （值替换为 `***`，字段名按 schema id 缓存，TTL 与 SchemaCache 一致 60s）。
+
+### Changed
+
+- `admin/internal/service/entry.go`：`Update` 的非 DB 副作用抽成纯函数 `prepareEntryUpdate` / `applyEntryContentFields`
+  （可脱离 DB 单测）；写值分支判定由 `len(req.Values) > 0` 改为 `req.Values != nil`（`Create` 保持原判定）。
+- `pkg/api`：`EntryUpdate.Values` **去掉 `omitempty`**（`nil` → `"values": null`，空 map → `"values": {}`）——
+  否则 `{}` 会被整个键吞掉，「清空全部字段」在客户端就发不出去。
+- MCP 工具描述同步：`get_entry` / `list_entries`（password 显示为 `***`）、`get_entry_versions` / `update_entry`
+  （version 语义）；`update_entry` 不再对「清空最后一个字段」报限制说明。`cli/cmd/push` 的帮助与并发检测注释同步。
+- Console：Token 编辑弹窗按 `expires_time` 就近反推有效期下拉（不再恒显示「1 年」），且**只在用户改动下拉时**才发
+  `expires_in_days`（避免「改个名字」把绝对到期时间抹成「从今天起 N 天」）。
+- `doc/cli-mcp.zh-CN.md` / `doc/cli-mcp.en.md` §6「已知限制」逐条翻面为修复后的口径。
+
+### Fixed
+
+- **① `expires_in_days` 空操作**（Console 选 30 天实际签发永久）：admin 认这个字段并按天换算 `expires_time`；
+  负天数 → 400（不是 500）。折算放在 `service/token.go` 的 Create / Update，`model` 层 helper，handler 零计算。
+- **② admin Token 通道无限流（F38）**：`middleware.RateLimiter.AllowToken` 在 Token 鉴权**成功之后**、
+  写 `last_used` **之前**按 token id 判定（401 优先于 429，被限流的请求不产生副作用）；`TokenOrJWT(...)` 增加 `limiter` 入参；
+  `fail-open` 由接口契约显式表达（`err != nil` → 放行）。
+- **③ MCP `password` 字段不脱敏**：`get_entry` / `list_entries` / `create_entry` / `update_entry` / `publish_entry` /
+  `unpublish_entry` 的返回里 `field_type == "password"` 的值一律 `***`（服务端存的仍是明文）；
+  **拿不到 schema 时不静默抹值**（原样返回 + stderr WARNING；写工具另加 `_notes`）。
+- **④ `version` 不因内容更新递增**：见「行为变化 3」。
+- **⑤ 清空「最后一个字段」不可表达**：见「行为变化 2」；MCP `update_entry` 把字段传 `null` 即可清空
+  （合并结果为空时发 `values: {}`），不再返回「做不到」的 `_notes`。
+- 仍未修复（不在本版范围，保留在 `[1.9.0]` 的 Known Issues 里）：`contful_audit_logs.data_signature` 恒为空、
+  `draft_autosave_interval` 清空不可表达、MCP 工具集是启动期快照、MCP 无删除能力、`upload_asset` 仅本地绝对路径。
+
+### Migration
+
+1. **前提不变**：v1.9.0 的 `psql -f db/upgrade_v1.9.0_token_scopes.sql` 仍须先跑；v1.9.1 **无新 DDL**。
+2. **直接替换二进制**（admin / openapi / console / `contful` CLI），无中间步骤。
+3. **限流阈值**：默认 60 次/分钟/token 覆盖 MCP / CLI 的常规用法（`update_entry` 一次 = GET+PUT+GET）。
+   某个自动化账号需要更高配额时设 `CONTFUL_ADMIN_TOKEN_RATE_LIMIT=<整数>` 并重启 admin。
+4. **自研脚本自查**：是否「无条件回发 `values: {}`」（行为变化 2）、是否依赖「改内容后 `version` 不变」（行为变化 3）、
+   是否依赖「传了 `expires_in_days` 仍是永久」（行为变化 1）。
+5. **要临时关闭 MCP 脱敏**（不推荐）：`CONTFUL_MCP_REDACT_PASSWORD=0`。
+
 ## [1.9.0] - 2026-12-18
 
 > 本版本聚焦「**API Token 最小权限（scope）+ CLI / MCP 闭环**」：Token 从"一根万能钥匙"变成带 scope 的凭据，

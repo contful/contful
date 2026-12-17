@@ -183,6 +183,13 @@ func (s *EntryService) List(ctx context.Context, siteID uuid.UUID, filter *model
 // 跨 published 边界时要求 opts.AllowPublish（= 调用方具备 entry:publish），
 // 并补齐与 Publish / Unpublish 完全等价的副作用（见 applyPublishState / applyUnpublishState）。
 // 返回的 EntryStatusTransition 供 handler 决定审计 action（entry:update / entry:publish / entry:unpublish）。
+//
+// 关于 values（v1.9.1 ⑤）：req.Values 的 nil / 非 nil 是**两种不同的请求**——
+//   - nil（JSON 里没传 values）：不动字段值；
+//   - 非 nil（含显式 `"values": {}`）：全量替换，空对象 = 清空该条目的全部字段值。
+//
+// 关于 version（v1.9.1 ④）：内容真的变了才递增（见 applyEntryContentFields），
+// 发布态的 ++ 仍然只发生在 applyPublishState（同一请求内不重复加）。
 func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uuid.UUID, id uuid.UUID, req *model.EntryUpdate, integritySvc *IntegrityService, opts UpdateOptions) (*model.Entry, EntryStatusTransition, error) {
 	entry, err := s.entryRepo.GetByIDWithValues(ctx, id)
 	if err != nil {
@@ -206,53 +213,11 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 		return nil, transition, err
 	}
 
-	// 更新基础字段
-	if req.Locale != nil {
-		entry.Locale = *req.Locale
-	}
-	// 状态流转：校验必须早于事务（非法请求不开事务、不会删 entry_values）
-	if req.Status != nil {
-		tr, err := ResolveEntryStatusTransition(entry.Status, *req.Status)
-		if err != nil {
-			return nil, transition, err // ErrInvalidEntryStatus → 400
-		}
-		if tr.RequiresPublishPerm && !opts.AllowPublish {
-			return nil, transition, ErrEntryStatusForbidden // → 403
-		}
-		if tr.Changed {
-			now := time.Now()
-			switch {
-			case tr.To == model.EntryStatusPublished:
-				// 进入已发布态：与 POST /:id/publish 完全等价（version++、published_*、version_history）
-				applyPublishState(entry, userID, req.ChangeSummary, now)
-			case tr.From == model.EntryStatusPublished:
-				// 离开已发布态：先按取消发布语义清空 published_*，再按需覆盖为 archived
-				applyUnpublishState(entry)
-				entry.Status = tr.To
-			default:
-				// draft <-> archived 内部态切换：只改 status
-				entry.Status = tr.To
-			}
-		}
-		transition = tr
-	}
-	if req.SEOTitle != nil {
-		entry.SEOTitle = *req.SEOTitle
-	}
-	if req.SEODescription != nil {
-		entry.SEODescription = *req.SEODescription
-	}
-	if req.SEOKeywords != nil {
-		entry.SEOKeywords = req.SEOKeywords
-	}
-	if req.SortWeight != nil {
-		entry.SortWeight = *req.SortWeight
-	}
-	if req.ScheduledPublishTime != nil {
-		entry.ScheduledPublishTime = req.ScheduledPublishTime
-	}
-	if req.ScheduledUnpublishTime != nil {
-		entry.ScheduledUnpublishTime = req.ScheduledUnpublishTime
+	// 状态流转 + 内容字段 + 版本号（纯函数，校验必须早于事务：非法请求不开事务、
+	// 不会删 entry_values）。抽出去是为了能脱离 DB 单测（见 entry_update_version_test.go）。
+	transition, err = prepareEntryUpdate(entry, req, userID, opts)
+	if err != nil {
+		return nil, transition, err
 	}
 
 	// 事务: 更新条目 + 字段值 + 重新签名
@@ -262,8 +227,9 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 			return err
 		}
 
-		// 更新字段值
-		if len(req.Values) > 0 {
+		// 更新字段值（v1.9.1 ⑤：判 req.Values != nil 而不是 len > 0 ——
+		// 显式 `"values": {}` 表示「清空全部字段值」，len 判定会让它变成 no-op）
+		if req.Values != nil {
 			// 旧值的 media 引用：必须在 DeleteValues 之前取。
 			// entry.Values 来自 GetByIDWithValues 的 Preload("Field")，mediaDeltas 依赖
 			// ev.Field 判定字段类型（没有 Field 会被跳过）。
@@ -274,7 +240,7 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 				return err
 			}
 
-			// 解析并验证新值
+			// 解析并验证新值（空 values → 空切片 → CreateValues no-op → 旧值不回填）
 			values, err := s.parseAndValidateValues(ctx, siteID, contentSchema.Fields, entry.ID, req.Values)
 			if err != nil {
 				return err
@@ -291,7 +257,7 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 			entry.Values = values
 		}
 
-		// 重新签名
+		// 重新签名（签名载荷含 version → 必须在这里、version 已定之后签）
 		if integritySvc != nil {
 			if err := integritySvc.SignEntry(entry, entry.Values); err != nil {
 				return err
@@ -309,6 +275,153 @@ func (s *EntryService) Update(ctx context.Context, siteID uuid.UUID, userID *uui
 	}
 
 	return entry, transition, nil
+}
+
+// prepareEntryUpdate 把一次 PUT 请求里**所有非 DB 的副作用**应用到 entry 上：状态流转、
+// 内容字段、版本号。返回解析出的状态流转（供 handler 选审计 action）。
+//
+// 抽成纯函数（不碰 DB / gin.Context）的两个理由：
+//   - 状态流转的权限校验必须早于事务（非法请求不开事务）；
+//   - 「内容更新也让 version 递增」（v1.9.1 ④）是纯内存判定，只有抽出来才测得动
+//     （本包没有 DB 测试夹具，service 层的测试一律是纯函数测试）。
+//
+// version 的递增规则（v1.9.1 ④ 的唯一口径）：
+//
+//	进入 published（applyPublishState）→ version++ 且追加 version_history（既有行为）
+//	其余状态流转（draft<->archived、published→draft）→ 不动 version
+//	内容字段发生实际变更（values/seo/sort_weight/locale）→ version++，**不**写 version_history
+//	同一请求里既有状态流转（进 published）又有内容变更 → 只 +1（发布副作用已经加过）
+//
+// 为什么内容变更不写 version_history：version_history 目前是「发布流水」（
+// applyPublishState 是它唯一的写入点，回归测试守着这一点）。把它扩成内容流水会改变
+// 该字段的含义与体积（每次改一个字段记一条），超出本次修复范围。
+func prepareEntryUpdate(entry *model.Entry, req *model.EntryUpdate, userID *uuid.UUID, opts UpdateOptions) (EntryStatusTransition, error) {
+	transition := EntryStatusTransition{From: entry.Status, To: entry.Status}
+	if entry == nil || req == nil {
+		return transition, nil
+	}
+
+	// 状态流转：校验必须早于任何写入
+	publishedByStatusTransition := false
+	if req.Status != nil {
+		tr, err := ResolveEntryStatusTransition(entry.Status, *req.Status)
+		if err != nil {
+			return transition, err // ErrInvalidEntryStatus → 400
+		}
+		if tr.RequiresPublishPerm && !opts.AllowPublish {
+			return transition, ErrEntryStatusForbidden // → 403
+		}
+		if tr.Changed {
+			now := time.Now()
+			switch {
+			case tr.To == model.EntryStatusPublished:
+				// 进入已发布态：与 POST /:id/publish 完全等价（version++、published_*、version_history）
+				applyPublishState(entry, userID, req.ChangeSummary, now)
+				publishedByStatusTransition = true
+			case tr.From == model.EntryStatusPublished:
+				// 离开已发布态：先按取消发布语义清空 published_*，再按需覆盖为 archived
+				applyUnpublishState(entry)
+				entry.Status = tr.To
+			default:
+				// draft <-> archived 内部态切换：只改 status
+				entry.Status = tr.To
+			}
+		}
+		transition = tr
+	}
+
+	// 内容字段（不含 status）
+	if applyEntryContentFields(entry, req) && !publishedByStatusTransition {
+		entry.Version++
+	}
+
+	// 排期时间：不是内容（不影响投递内容），不动 version
+	if req.ScheduledPublishTime != nil {
+		entry.ScheduledPublishTime = req.ScheduledPublishTime
+	}
+	if req.ScheduledUnpublishTime != nil {
+		entry.ScheduledUnpublishTime = req.ScheduledUnpublishTime
+	}
+
+	return transition, nil
+}
+
+// applyEntryContentFields 把 EntryUpdate 里的**内容字段**写到 entry 上，并报告内容是否真的变了。
+//
+// 「内容变更」的口径（v1.9.1 ④，写死这一处）：
+//
+//	values       → req.Values != nil 即算变更（见下）
+//	locale       → *req.Locale != entry.Locale
+//	seo_title    → 值不同
+//	seo_description → 值不同
+//	seo_keywords → 切片不相等
+//	sort_weight  → 值不同
+//
+// 为什么 values 用「传了就算」而不做逐字段 diff：
+//   - PUT 的 values 是**全量替换**语义，客户端本来就要把所有字段值发上来；
+//   - 落库形态与入参形态并不总是逐字节相等（media 归一化成 {"asset_ids":[…]}、
+//     字符串化的 JSON 会被解析成对象、清空字段根本不落行），做 diff 得先跑一遍
+//     parseAndValidateValues —— 那已经是事务里的活了，而 version 必须在签名之前定；
+//   - 显式 `"values": {}`（清空全部字段）必须算变更，否则「清空最后一个字段」不会涨版本。
+//
+// 由此带来的已知代价：客户端重复提交完全相同的 values 也会涨 version
+// （CLI 的 --merge 路径已经做了 EqualValues 比对，不会重复发；Console 的保存按钮
+// 是用户显式动作，涨一个 version 可以接受）。
+func applyEntryContentFields(entry *model.Entry, req *model.EntryUpdate) bool {
+	if entry == nil || req == nil {
+		return false
+	}
+	changed := false
+
+	if req.Locale != nil {
+		if *req.Locale != entry.Locale {
+			changed = true
+		}
+		entry.Locale = *req.Locale
+	}
+	if req.SEOTitle != nil {
+		if *req.SEOTitle != entry.SEOTitle {
+			changed = true
+		}
+		entry.SEOTitle = *req.SEOTitle
+	}
+	if req.SEODescription != nil {
+		if *req.SEODescription != entry.SEODescription {
+			changed = true
+		}
+		entry.SEODescription = *req.SEODescription
+	}
+	if req.SEOKeywords != nil {
+		if !sameStringSlice(req.SEOKeywords, entry.SEOKeywords) {
+			changed = true
+		}
+		entry.SEOKeywords = req.SEOKeywords
+	}
+	if req.SortWeight != nil {
+		if *req.SortWeight != entry.SortWeight {
+			changed = true
+		}
+		entry.SortWeight = *req.SortWeight
+	}
+	// values 是全量替换：只要请求带了 values（含显式空对象 = 清空全部字段），就算内容变更
+	if req.Values != nil {
+		changed = true
+	}
+
+	return changed
+}
+
+// sameStringSlice 判断两个字符串切片是否**逐元素相同**（顺序敏感；nil 与空切片视为相同）。
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // checkEntryReferences 检查条目是否被其他条目的 relation 字段引用（级联删除保护用）

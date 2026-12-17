@@ -339,10 +339,14 @@ func TestPullPushRoundTrip(t *testing.T) {
 	if !strings.Contains(string(rewritten), "fields:") {
 		t.Fatalf("回写后 fields: 段整段丢失：\n%s", rewritten)
 	}
-	// admin 只在发布/取消发布时 version++（service/entry.go:460），普通内容更新不递增
-	// → 回写的 version 应等于服务端当前值（此处仍是 1），不能凭空编一个数字。
-	if !strings.Contains(string(rewritten), "version: 1") {
-		t.Fatalf("回写的 version 应取服务端最新值（普通更新不递增，仍为 1）：\n%s", rewritten)
+	// v1.9.1 ④：内容更新也会让 version 递增（admin 的 applyEntryContentFields，
+	// 假服务端照抄同一口径）→ 改过一次 title 后回写的 version 应为 2，
+	// 且必须等于服务端当前值（不是本地凭空编的数字）。
+	if got := f.entryOf("entry-1").Version; got != 2 {
+		t.Fatalf("服务端 version = %d, want 2（内容更新 +1）", got)
+	}
+	if !strings.Contains(string(rewritten), "version: 2") {
+		t.Fatalf("回写的 version 应取服务端最新值（内容更新后为 2）：\n%s", rewritten)
 	}
 	if !strings.Contains(string(rewritten), "updated_time:") {
 		t.Fatalf("回写应带上服务端的 updated_time：\n%s", rewritten)
@@ -988,8 +992,10 @@ func TestPushWriteBackAfterClearMatchesPull(t *testing.T) {
 
 // TestPushUpdatedTimeConflict push 的并发编辑检测（PRD §8.4「updated_time + version 双向比对」）。
 //
-// 背景：version 只在发布/取消发布时递增（admin service/entry.go:460 是唯一 Version++），
+// 背景：v1.9.1 之前 version 只在发布/取消发布时递增（内容编辑不动 version），
 // 别人在 Console 改同一字段不会动 version → 只比 version 就是 last-write-wins。
+// v1.9.1 起内容更新也会 version++，但「只改 status」的写入仍然不动 version ——
+// updated_time 这一项必须保留。
 // 6 段断言（team-lead 要求 + QA 复核补充）：
 //
 //	①并发编辑 → 拒绝：退出码 1、failed:1、零 PUT、错误含 updated_time 与两个时间原文

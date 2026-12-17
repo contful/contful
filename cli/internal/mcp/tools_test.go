@@ -376,7 +376,7 @@ func TestUpdateEntryRejectsStatusArgument(t *testing.T) {
 }
 
 // 清空「最后一个字段」在 API 语义上不可表达（admin: `if len(req.Values) > 0`）—— 要有备注提示。
-func TestUpdateEntryClearingLastFieldNotesLimitation(t *testing.T) {
+func TestUpdateEntryClearingLastFieldWorks(t *testing.T) {
 	f := newFakeAdmin(t)
 	seedEntry(t, f, publishedEntryID, "draft", map[string]any{"title": "唯一的字段"})
 	s := newTestServer(t, f, Options{})
@@ -388,9 +388,24 @@ func TestUpdateEntryClearingLastFieldNotesLimitation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update_entry: %v", err)
 	}
-	notes := out.(*entryWriteResult).Notes
-	if len(notes) == 0 || !strings.Contains(notes[0], "clearing the last remaining field") {
-		t.Fatalf("want a limitation note, got %+v", notes)
+	result := out.(*entryWriteResult)
+	// v1.9.1 ⑤：清空「最后一个字段」现在是可表达的（PUT values:{} → 清空全部字段值），
+	// 不再需要一句「做不到」的 _notes。
+	for _, note := range result.Notes {
+		if strings.Contains(note, "clearing the last remaining field") {
+			t.Fatalf("仍报告「清不掉最后一个字段」的旧限制：%+v", result.Notes)
+		}
+	}
+	// 服务端侧：字段值确实被清空（不是留着旧值）
+	if got := f.entry(publishedEntryID); len(got.Values) != 0 {
+		t.Fatalf("字段值未被清空：%+v", got.Values)
+	}
+	// 落库后的 values 是空的，且这次内容变更让 version +1（v1.9.1 ④）
+	if len(result.Entry.Values) != 0 {
+		t.Fatalf("re-GET 回来的 values 应已清空：%+v", result.Entry.Values)
+	}
+	if result.Entry.Version != 2 {
+		t.Fatalf("version = %d, want 2（内容变更 +1）", result.Entry.Version)
 	}
 }
 

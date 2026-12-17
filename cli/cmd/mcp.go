@@ -64,13 +64,14 @@ func newMCPServeCmd(a *appCtx) *cobra.Command {
 				return err
 			}
 			server := mcpserver.NewServer(client, mcpserver.Options{
-				Token:         cred.Token,
-				SiteID:        cred.SiteID,
-				EnablePublish: publishEnabled(),
-				Version:       Version,
-				In:            a.in,
-				Out:           a.out,
-				Err:           a.errOut,
+				Token:                    cred.Token,
+				SiteID:                   cred.SiteID,
+				EnablePublish:            publishEnabled(),
+				DisablePasswordRedaction: !redactPasswordEnabled(),
+				Version:                  Version,
+				In:                       a.in,
+				Out:                      a.out,
+				Err:                      a.errOut,
 			})
 			return server.Run(a.context(c))
 		},
@@ -85,4 +86,12 @@ func newMCPServeCmd(a *appCtx) *cobra.Command {
 // publish 是对外可见动作，宁可让人按文档改一眼配置，也不要因为环境里恰好有个 "true" 就把闸打开。
 func publishEnabled() bool {
 	return strings.TrimSpace(os.Getenv(mcpserver.EnvEnablePublish)) == "1"
+}
+
+// redactPasswordEnabled CONTFUL_MCP_REDACT_PASSWORD 是否开启 password 字段脱敏（v1.9.1 ③）。
+//
+// 默认**开启**，只认 "1"（开启）/ "0"（关闭）；未设置或其它值一律按开启处理 ——
+// 这是安全侧开关，fail-safe 的方向与 publish 闸相反（见 mcp.EnvRedactPassword 注释）。
+func redactPasswordEnabled() bool {
+	return strings.TrimSpace(os.Getenv(mcpserver.EnvRedactPassword)) != "0"
 }

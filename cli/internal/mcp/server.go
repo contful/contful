@@ -58,6 +58,12 @@ type Options struct {
 	SiteID string
 	// EnablePublish CONTFUL_MCP_ENABLE_PUBLISH=1 时为 true。
 	EnablePublish bool
+	// DisablePasswordRedaction 关闭 password 字段脱敏（v1.9.1 ③）。
+	//
+	// ⚠️ 零值 = **开启脱敏**（安全默认）：只有显式设成 true（由
+	// CONTFUL_MCP_REDACT_PASSWORD=0 解析而来）才关闭。命名取「Disable」正是为了让
+	// 「忘了配」落到安全的那一侧。
+	DisablePasswordRedaction bool
 	// Version serverInfo.version；空 → DefaultVersion。
 	Version string
 	// In / Out / Err 默认 os.Stdin / os.Stdout / os.Stderr。
@@ -97,6 +103,9 @@ type Server struct {
 	reg   *Registrar
 	cache *SchemaCache
 
+	// redactor password 字段脱敏器（v1.9.1 ③）；nil = 未启用（CONTFUL_MCP_REDACT_PASSWORD=0）
+	redactor *passwordRedactor
+
 	// self 启动自检拿到的 token 元数据（只读共享）。
 	self *api.TokenSelf
 	// raw 覆盖 pkg/api 没有的两个端点（folders/tree、batch-publish）。
@@ -131,6 +140,16 @@ func NewServer(client *api.Client, opts Options) *Server {
 		// list_schemas 全量拉取（page_size=100 翻页），作为 slug↔uuid 的权威来源
 		return client.Schemas.ListAll(ctx)
 	}, opts.SchemaCacheTTL)
+	// password 字段脱敏（v1.9.1 ③）：默认开；CONTFUL_MCP_REDACT_PASSWORD=0 → 关。
+	if !opts.DisablePasswordRedaction {
+		s.redactor = newPasswordRedactor(func(ctx context.Context, schemaID string) ([]api.Field, error) {
+			schema, err := client.Schemas.Get(ctx, schemaID)
+			if err != nil {
+				return nil, err
+			}
+			return schema.Fields, nil
+		}, opts.SchemaCacheTTL)
+	}
 	return s
 }
 
