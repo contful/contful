@@ -122,6 +122,11 @@ export interface APITokenUpdate {
   name?: string
   description?: string
   expires_time?: string
+  /**
+   * 相对有效期（天，v1.9.1）。不传 → 有效期不动；0 → 清空（切成永久）；
+   * > 0 → 从现在起重新计算 N 天（会覆盖原来的 expires_time）。< 0 → 400。
+   */
+  expires_in_days?: number
   status?: TokenStatus
   /** 不传 → 保持原值不动；空数组 → 400；未知值 → 400。 */
   scopes?: string[]

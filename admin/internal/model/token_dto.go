@@ -3,6 +3,7 @@
 package model
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,11 +11,58 @@ import (
 
 // ============ API Token DTO ============
 
+// ErrInvalidExpiresInDays expires_in_days 为负数（→ 400，见 ResolveExpiresTime）。
+//
+// 负天数没有「合理的第二种解释」：写 -1 的调用方多半想表达「立刻失效」或「已过期」，
+// 静默当成永久是完全相反的语义（安全上更糟）—— 宁可 400 让调用方改参数。
+var ErrInvalidExpiresInDays = errors.New("invalid expires_in_days: must be >= 0 (0 = never expires)")
+
+// ResolveExpiresTime 把 expires_in_days / expires_time 归一到最终的 expires_time。
+//
+// v1.9.1 修复 ①：Console 的「30/90/180/365 天 / 永久」下拉一直发的是 expires_in_days，
+// 而 admin 此前只认 expires_time —— 该字段被 gin 静默忽略，于是「选 30 天实际签发永久」。
+// 有效期的唯一归一点放在 model（创建 / 更新共用），handler 不参与计算。
+//
+// 参数 current 是「更新前的值」（Create 传 nil，表示原本就是永久）。
+//
+// 规则（按优先级）：
+//
+//	expiresInDays < 0        → ErrInvalidExpiresInDays（→ 400）。即使同时给了 expires_time
+//	                           也拒绝：入参本身畸形，静默忽略会让调用方以为生效了。
+//	expiresTime != nil       → 以它为准（**绝对值优先**：它比「N 天」精确，两者同时给时
+//	                           days 只是冗余信息，取 days 会让客户端明写的时刻被取整/漂移）。
+//	expiresInDays == nil     → 保持 current 不动（Create 时 current 为 nil → 永久）。
+//	*expiresInDays == 0      → nil（永久：显式清除有效期；更新时也用它「切成永久」）。
+//	*expiresInDays > 0       → now(UTC) + N 天。
+//
+// 返回值可能是 nil（永久），由调用方写入 token.ExpiresTime。
+func ResolveExpiresTime(now time.Time, current *time.Time, expiresInDays *int, expiresTime *time.Time) (*time.Time, error) {
+	if expiresInDays != nil && *expiresInDays < 0 {
+		return nil, ErrInvalidExpiresInDays
+	}
+	if expiresTime != nil {
+		return expiresTime, nil
+	}
+	if expiresInDays == nil {
+		return current, nil
+	}
+	if *expiresInDays == 0 {
+		return nil, nil
+	}
+	// 按「日」加、在 UTC 上算：避免夏令时导致的「+30 天 = 29 天 23 小时」，
+	// 也保证测试断言 (expires - now) 恰好等于 N*24h。
+	expires := now.UTC().AddDate(0, 0, *expiresInDays)
+	return &expires, nil
+}
+
 // APITokenCreate 创建 API Token 请求
 type APITokenCreate struct {
 	Name        string     `json:"name" binding:"required,min=1,max=100"`
 	Description string     `json:"description" binding:"max=500"`
 	ExpiresTime *time.Time `json:"expires_time"`
+	// ExpiresInDays 相对有效期（天，v1.9.1）。nil / 0 → 永久；> 0 → now + N 天；
+	// < 0 → 400；与 expires_time 同时给时以 expires_time 为准（见 ResolveExpiresTime）。
+	ExpiresInDays *int `json:"expires_in_days"`
 	// Scopes 权限范围（v1.9）。nil/未传 → 创建为 ["read"]（最小权限默认）；
 	// 空数组 → 400；含未知值 → 400（见 model.NormalizeScopes）。
 	Scopes []string `json:"scopes"`
@@ -25,7 +73,10 @@ type APITokenUpdate struct {
 	Name        *string    `json:"name" binding:"max=100"`
 	Description *string    `json:"description" binding:"max=500"`
 	ExpiresTime *time.Time `json:"expires_time"`
-	Status      *string    `json:"status"`
+	// ExpiresInDays 相对有效期（天，v1.9.1）。
+	// nil → 不动有效期；0 → 清空（切成永久）；> 0 → now + N 天重新计算；< 0 → 400。
+	ExpiresInDays *int   `json:"expires_in_days"`
+	Status        *string `json:"status"`
 	// Scopes 权限范围（v1.9）。nil/未传 → 保持原值不动；空数组 → 400；未知值 → 400。
 	Scopes *[]string `json:"scopes"`
 }

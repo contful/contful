@@ -67,8 +67,9 @@ func newPushCmd(a *appCtx) *cobra.Command {
 			"  · 有 id → GET 远端、合并 values、只在与远端不同时才 PUT；\n" +
 			"  · 冲突（远端 version 比文件里的新，或 updated_time 与文件里的不一致）→ 拒绝，\n" +
 			"    先 `contful pull`；只有 --force 才覆盖。\n" +
-			"    version 只在发布/取消发布时递增，所以还要比 updated_time，否则别人（如 Console）\n" +
-			"    改过同一字段时 push 会静默覆盖；文件里的 updated_time 不是 RFC3339（手写）时该项跳过。\n" +
+			"    version 在内容更新与发布时都会递增（v1.9.1 起），两者相差本就是最强信号；\n" +
+			"    但仍要再比一次 updated_time —— 同一版本窗口内的两次写入（或只有 status 流转的写入）\n" +
+			"    不会改 version，只靠 version 会静默覆盖；文件里的 updated_time 不是 RFC3339（手写）时该项跳过。\n" +
 			"push 永远是 read-modify-write：文件里没写的字段值保持服务端原样。",
 		Args: rangeArgs(0, 1),
 		RunE: func(c *cobra.Command, args []string) error {
@@ -226,8 +227,9 @@ func pushEntryFile(ctx context.Context, client *api.Client, resolver *schemaReso
 			path, remote.Version, doc.Meta.Version)
 	}
 	// 并发编辑检测（PRD §8.4 的「updated_time + version 双向比对」第二项）：
-	// version 只在发布/取消发布时递增（admin service/entry.go:460 是唯一 Version++），
-	// 别人在 Console 改同一字段不会动 version → 只比 version 就是 last-write-wins。
+	// v1.9.1 起内容更新也会 version++（admin service/entry.go 的 applyEntryContentFields），
+	// 但**只改 status** 的写入（draft→archived / 取消发布）不动 version —— 那就只能靠
+	// updated_time 发现「别人动过这条」。两者都留着，缺一就是 last-write-wins。
 	// 放在这里（在 opts.dryRun 提前返回之前）→ --dry-run 也会照实报冲突。
 	timeCheckNote := ""
 	if !opts.force {

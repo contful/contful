@@ -554,7 +554,11 @@ func runServer() {
 		// 要开放给 Token 必须显式搬进本组，并在 model.PermissionScope 登记权限串，
 		// 否则 model/scope_whitelist_test.go 会在 CI 里 fail。
 		dualAuth := api.Group("")
-		dualAuth.Use(middleware.TokenOrJWT(authHandler, tokenService))
+		// Token 通道按 token id 限流（v1.9.1 ②，F38）：默认 60 次/分钟/token，
+		// 可用 CONTFUL_ADMIN_TOKEN_RATE_LIMIT 覆盖；Redis 故障 fail-open。
+		// JWT 通道不受影响（限流只在 tokenAuth 的鉴权成功分支里判定）。
+		tokenRateLimiter := middleware.NewRateLimiter(redisClient)
+		dualAuth.Use(middleware.TokenOrJWT(authHandler, tokenService, tokenRateLimiter))
 		{
 			// 内容类型管理 (REST: /content/schemas)
 			dualAuth.GET("/content/schemas",

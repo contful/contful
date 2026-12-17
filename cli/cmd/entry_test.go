@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,6 +149,77 @@ func TestEntryUpdateReplace(t *testing.T) {
 	// 服务端确实被替换成了只剩 title
 	if got := f.entryOf("entry-1"); len(got.Values) != 1 {
 		t.Fatalf("服务端应已被全量替换：%v", got.Values)
+	}
+}
+
+// TestEntryUpdateReplaceEmptyClearsAllValues v1.9.1 ⑤：--replace 传「空字段」= 清空全部字段值。
+//
+// 此前 admin 的 PUT 是 `if len(req.Values) > 0` 才写值 → `values:{}` 是 no-op，
+// 「清空最后一个字段」在 API 层不可表达；同时 pkg/api 的 EntryUpdate.Values 带
+// omitempty 会把空 map 整个键吞掉。两处都修好之后，这条链路才真正能用。
+func TestEntryUpdateReplaceEmptyClearsAllValues(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	patch := mustWriteFile(t, t.TempDir(), "empty.yaml", "{}\n") // 没有任何字段值
+
+	code, _, errOut := runCLI(t, srv, cfg, "entry", "update", "entry-1", "-f", patch, "--replace", "--json")
+	if code != 0 {
+		t.Fatalf("entry update --replace（空字段）应成功：%d stderr=%s", code, errOut)
+	}
+	puts := f.requestsOf("PUT", "/admin/api/v1/content/entries/entry-1")
+	if len(puts) != 1 {
+		t.Fatalf("应发出 1 次 PUT，实际 %d 次", len(puts))
+	}
+	raw, present := puts[0].Body["values"]
+	if !present {
+		t.Fatalf("PUT body 必须带 values 键（哪怕空）：%v", puts[0].Body)
+	}
+	if values, ok := raw.(map[string]any); !ok || len(values) != 0 {
+		t.Fatalf("values 应是空对象 {}，实际 %v", raw)
+	}
+	// 服务端字段值确实被清空（fake 与真 admin 同口径：values:{} → 清空全部）
+	if got := f.entryOf("entry-1"); len(got.Values) != 0 {
+		t.Fatalf("服务端字段值应被清空：%v", got.Values)
+	}
+}
+
+// TestFakeAdminPublishPlusContentBumpsVersionOnce 假服务端口径奇偶守卫（v1.9.1 ④）。
+//
+// 与真 admin 一致：同一个 PUT 里「进入 published + 改内容」只能 +1 —— 发布副作用已经
+// 加过一次（admin 的 prepareEntryUpdate 用 publishedByStatusTransition 抑制第二次）。
+// CLI 的 `entry update` 不发 status（发布走 POST /:id/publish），所以这条组合在 CLI
+// 侧当前走不到；但假服务端必须照抄真 admin 的口径，否则将来 CLI 支持「一次 PUT
+// 改内容 + 发布」时，假象会把 +2 这个真 bug 藏起来。
+func TestFakeAdminPublishPlusContentBumpsVersionOnce(t *testing.T) {
+	f := newFakeAdmin(t)
+	srv := newTestServer(t, f)
+
+	body := strings.NewReader(`{"status":"published","values":{"title":"新标题"},"seo_title":"新 SEO"}`)
+	req, err := http.NewRequest(http.MethodPut, srv.URL+"/admin/api/v1/content/entries/entry-1", body)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	got := f.entryOf("entry-1")
+	if got.Status != "published" {
+		t.Fatalf("status = %q, want published", got.Status)
+	}
+	if got.Values["title"] != "新标题" || got.SEOTitle != "新 SEO" {
+		t.Fatalf("内容未写入：values=%v seo_title=%q", got.Values["title"], got.SEOTitle)
+	}
+	if got.Version != 2 {
+		t.Fatalf("version = %d, want 2（发布 +1，内容变更不再重复加）", got.Version)
 	}
 }
 

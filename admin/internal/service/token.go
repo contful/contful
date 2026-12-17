@@ -76,6 +76,14 @@ func (s *APITokenService) Create(ctx context.Context, siteID, userID uuid.UUID, 
 		scopes = []string{model.ScopeRead}
 	}
 
+	// 有效期（v1.9.1 ①）：expires_in_days 与 expires_time 在此归一到 expires_time。
+	// 原先只看 req.ExpiresTime → Console 传来的 expires_in_days 被静默忽略 → 永久。
+	// 放在签发之前：入参非法（负天数 → 400）不该先生成一串随机 Token 再说。
+	expires, eerr := model.ResolveExpiresTime(time.Now(), nil, req.ExpiresInDays, req.ExpiresTime)
+	if eerr != nil {
+		return nil, "", eerr
+	}
+
 	fullToken, tokenHash, prefix, err := s.GenerateToken()
 	if err != nil {
 		return nil, "", err
@@ -98,11 +106,7 @@ func (s *APITokenService) Create(ctx context.Context, siteID, userID uuid.UUID, 
 		Status:         model.TokenStatusActive,
 		CreatedBy:      &userID,
 		Scopes:         model.StringArray(scopes),
-	}
-
-	token.ExpiresTime = nil
-	if req.ExpiresTime != nil {
-		token.ExpiresTime = req.ExpiresTime
+		ExpiresTime:    expires,
 	}
 
 	if err := s.tokenRepo.Create(ctx, token); err != nil {
@@ -165,8 +169,12 @@ func (s *APITokenService) Update(ctx context.Context, id uuid.UUID, req *model.A
 	if req.Description != nil {
 		token.Description = *req.Description
 	}
-	if req.ExpiresTime != nil {
-		token.ExpiresTime = req.ExpiresTime
+	// 有效期（v1.9.1 ①）：nil → 不动；0 → 清空（切成永久）；> 0 → now + N 天重算；
+	// < 0 → 400。expires_time 显式给了以它为准（见 model.ResolveExpiresTime）。
+	if expires, eerr := model.ResolveExpiresTime(time.Now(), token.ExpiresTime, req.ExpiresInDays, req.ExpiresTime); eerr != nil {
+		return nil, eerr
+	} else {
+		token.ExpiresTime = expires
 	}
 	if req.Status != nil {
 		token.Status = model.TokenStatus(*req.Status)
