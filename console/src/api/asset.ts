@@ -364,8 +364,30 @@ export default assetApi
 
 // ============ 便捷函数导出 ============
 // 与 media/List.vue 兼容的导出
+
+/**
+ * 资源列表（便捷函数，供 `pages/media/List.vue` 使用）。
+ *
+ * ⚠️ 返回**完整信封** `API.Response<AssetListResponse>` —— 调用方读
+ * `res.code === 200` + `res.data.items` / `res.data.total`。
+ *
+ * v1.8.0 修复：原先委托 `assetApi.list()`，而后者把 axios 的 `response.data`（即**整个信封**
+ * `{code, msg, data}`）标注成了 `AssetListResponse`，调用方读 `res.items` 永远 undefined
+ * → 媒体库页恒渲染空列表。现改为委托 `listAssets()`（信封形态与其它 api 模块一致），
+ * 类型与运行时一致。
+ */
 export const getAssets = (params?: { page?: number; page_size?: number; folder_id?: string; type?: AssetType; keyword?: string }) => {
-  return assetApi.list({ page: params?.page, page_size: params?.page_size, filter: params ? { folder_id: params.folder_id, type: params.type, keyword: params.keyword } : undefined })
+  return listAssets(
+    params
+      ? {
+          page: params.page,
+          page_size: params.page_size,
+          folder_id: params.folder_id,
+          type: params.type,
+          keyword: params.keyword,
+        }
+      : undefined,
+  )
 }
 
 export const getAsset = (id: string) => {

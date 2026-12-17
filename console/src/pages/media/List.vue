@@ -86,9 +86,11 @@ const loadAssets = async () => {
     if (searchKeyword.value) {
       params.keyword = searchKeyword.value
     }
-    const res = await getAssets(params) as any
-    assets.value = res.items || []
-    total.value = res.total || 0
+    const res = await getAssets(params)
+    // 信封形态：{ code, msg, data: { items, total, page, page_size } }
+    // （v1.8.0 修复：原先读 res.items —— getAssets 返回的是信封，items 永远是 undefined → 列表恒空）
+    assets.value = res.data?.items || []
+    total.value = res.data?.total || 0
   } catch (error) {
     handleError(error)
   } finally {
