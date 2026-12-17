@@ -152,6 +152,16 @@ func AssetSummaryOf(a Asset) AssetSummaryItem {
 	}
 }
 
+// AssetInUseItem 删除保护 409 的 blocked[] 元素（v1.8.0，共享知识第 21 条）。
+//
+// 只带前端弹窗需要的三个字段：哪个资源、叫什么名、还被多少处内容引用。
+// 与 ReferencedError 的 409 同源形态（HTTP 409 + data.blocked[{…}]）。
+type AssetInUseItem struct {
+	AssetID   uuid.UUID `json:"asset_id"`
+	Name      string    `json:"name"`
+	UsedCount int       `json:"used_count"`
+}
+
 // AssetUploadRequest 上传请求
 type AssetUploadRequest struct {
 	FolderID *uuid.UUID `form:"folder_id"`

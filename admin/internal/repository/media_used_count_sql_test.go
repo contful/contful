@@ -62,14 +62,14 @@ func TestGetByIDsAndSiteHasSiteIsolation(t *testing.T) {
 // TestNoUnscopedAssetBatchRead 防「再写一个只按 id 查」的变体。
 //
 // 与 entry_sql_guard_test.go 的 TestNoUnscopedBatchQueryByIDs 同款：任何带 `id IN ?` 且
-// 会读出资源数据的方法都必须同时带 site_id（唯一允许的例外是 GetByIDs —— v1.8.0 之前就存在，
-// 且只被 service/asset.go 的内部路径使用，见下方白名单）。
+// 会读出资源数据的方法都必须同时带 site_id（唯一允许的例外是 GetByIDs —— v1.8.0 之前就存在
+// 的遗留方法，见下方白名单）。
 func TestNoUnscopedAssetBatchRead(t *testing.T) {
 	src := assetRepoSource(t)
 
-	// v1.8.0 之前的遗留方法：GetByIDs 只按 id 查（仍被 service/asset.go 的
-	// DeleteFolder / BatchDelete 旧路径使用）。它不在本期取值路径上，白名单免除误报；
-	// 新代码一律走 GetByIDsAndSite。
+	// v1.8.0 之前的遗留方法：GetByIDs 只按 id 查。T03 已把 service/asset.go 的
+	// Delete / BatchDelete 改成走 GetByIDsAndSite（站点隔离 + 软删过滤），因此当前
+	// **没有任何生产路径**调用它；保留白名单只为免误报，新代码一律走 GetByIDsAndSite。
 	const legacy = "(r *AssetRepository) GetByIDs("
 
 	blocks := strings.Split(src, "\nfunc ")
