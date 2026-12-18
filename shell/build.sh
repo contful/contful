@@ -80,16 +80,28 @@ check_command() {
 build_frontend() {
     log_info "构建 Console 前端..."
 
-    cd "$CONSOLE_DIR"
+    # 子 shell：不改变脚本其余构建步骤的工作目录
+    (
+        cd "$CONSOLE_DIR" || exit 1
 
-    if [ ! -d "node_modules" ]; then
-        log_info "安装前端依赖..."
-        npm install
-    fi
+        if [ ! -d "node_modules" ]; then
+            log_info "安装前端依赖..."
+            # 与 CI / Dockerfile 对齐：有 yarn.lock 时优先 yarn，避免改写/新增 package-lock.json
+            if command -v yarn >/dev/null 2>&1 && [ -f yarn.lock ]; then
+                yarn install
+            else
+                npm install
+            fi
+        fi
 
-    npm run build
+        if command -v yarn >/dev/null 2>&1 && [ -f yarn.lock ]; then
+            yarn build
+        else
+            npm run build
+        fi
+    )
 
-    if [ -d "dist" ]; then
+    if [ -d "$CONSOLE_DIR/dist" ]; then
         log_success "前端构建完成: $CONSOLE_DIR/dist"
     else
         log_error "前端构建失败"
@@ -108,9 +120,10 @@ build_console() {
     # 创建构建目录
     mkdir -p "$BUILD_DIR"
 
-    # 构建 Admin API
+    # 构建 Admin API（版本号：LIVE_VERSION > git describe > dev）
+    local ver="${LIVE_VERSION:-$(git -C "$PROJECT_DIR" describe --tags --always --dirty 2>/dev/null || echo dev)}"
     cd "$ADMIN_DIR"
-    go build -tags="${DB_TYPE}" -ldflags="-s -w" -o "$BUILD_DIR/admin" .
+    go build -tags="${DB_TYPE}" -ldflags="-s -w -X 'github.com/contful/contful/admin/internal/cmd.Version=${ver}'" -o "$BUILD_DIR/admin" .
 
     if [ -f "$BUILD_DIR/admin" ]; then
         log_success "Console 构建完成"
@@ -199,6 +212,7 @@ show_help() {
     echo "环境变量:"
     echo "  DB_TYPE   数据库类型 (postgresql=PostgreSQL)"
     echo "            默认值: postgresql"
+    echo "  LIVE_VERSION  显式版本号（默认取 git describe --tags，否则 dev）"
     echo ""
     echo "示例:"
     echo "  $0                        # 构建所有（PostgreSQL 版本）"

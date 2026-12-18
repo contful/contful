@@ -279,10 +279,12 @@ show_images() {
     log_info "本地 Contful 镜像:"
     echo ""
     echo "  Console:"
-    docker images "${IMAGE_PREFIX}/console" --format "    {{.Repository}}:{{.Tag}} ({{.Size}}) - {{.CreatedSince}}" 2>/dev/null | grep -E "${DB_TYPES}" | head -10 || echo "    (无)"
+    docker images "${IMAGE_PREFIX}/console" --format "    {{.Repository}}:{{.Tag}} ({{.Size}}) - {{.CreatedSince}}" 2>/dev/null | grep -E "${DB_TYPES}" | head -10 || true
+    docker images "${IMAGE_PREFIX}/console" --format "{{.Repository}}:{{.Tag}}" 2>/dev/null | grep -Eq "${DB_TYPES}" || echo "    (无)"
     echo ""
     echo "  Open API:"
-    docker images "${IMAGE_PREFIX}/openapi" --format "    {{.Repository}}:{{.Tag}} ({{.Size}}) - {{.CreatedSince}}" 2>/dev/null | grep -E "${DB_TYPES}" | head -10 || echo "    (无)"
+    docker images "${IMAGE_PREFIX}/openapi" --format "    {{.Repository}}:{{.Tag}} ({{.Size}}) - {{.CreatedSince}}" 2>/dev/null | grep -E "${DB_TYPES}" | head -10 || true
+    docker images "${IMAGE_PREFIX}/openapi" --format "{{.Repository}}:{{.Tag}}" 2>/dev/null | grep -Eq "${DB_TYPES}" || echo "    (无)"
     echo ""
 }
 
