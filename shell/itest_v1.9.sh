@@ -141,7 +141,9 @@ case "$BASE_URL" in
 esac
 OPENAPI="${CONTFUL_OPENAPI_URL:-$OPENAPI}"
 OPENAPI="${OPENAPI%/}"
-HEALTH_URL="${BASE_URL%/admin/api/v1}/health"
+# 健康检查地址：admin 的 /health 挂在服务根（不带 /admin/api/v1），
+# 由归一化后的 ADMIN_API 反推（用户传 .../api/v1 或 .../admin 时也能正确推导）
+HEALTH_URL="${ADMIN_API%/admin/api/v1}/health"
 
 CLI_BIN="${CONTFUL_CLI_BIN:-}"
 if [[ -z "$CLI_BIN" ]]; then
@@ -219,14 +221,14 @@ CREATED_ENTRY_IDS=()
 cleanup() {
   local rc=$?
   if [[ -n "$JWT" && -n "$SITE_ID" ]]; then
-    for id in "${CREATED_TOKEN_IDS[@]:-}"; do
+    for id in ${CREATED_TOKEN_IDS[@]+"${CREATED_TOKEN_IDS[@]}"}; do
       [[ -z "$id" ]] && continue
       req DELETE "$ADMIN_API/tokens/$id" "$JWT" "$SITE_ID" "" >/dev/null
     done
   fi
   # 条目：用带 delete scope 的临时 token 删（不写 SQL）
   if [[ -n "$CLEANUP_DELETE_TOKEN" && ${#CREATED_ENTRY_IDS[@]} -gt 0 ]]; then
-    for id in "${CREATED_ENTRY_IDS[@]}"; do
+    for id in ${CREATED_ENTRY_IDS[@]+"${CREATED_ENTRY_IDS[@]}"}; do
       [[ -z "$id" ]] && continue
       req DELETE "$ADMIN_API/content/entries/$id" "$CLEANUP_DELETE_TOKEN" "" "" >/dev/null
     done
@@ -1198,7 +1200,7 @@ printf '\n%s══ 汇总 ══%s\n' "$C_BLUE" "$C_RESET"
 printf 'PASS %d / FAIL %d / SKIP %d\n' "$CHECKS_PASS" "$CHECKS_FAIL" "$CHECKS_SKIP"
 if [[ $CHECKS_FAIL -gt 0 ]]; then
   printf '%s失败项：%s\n' "$C_RED" "$C_RESET"
-  for name in "${FAILED_NAMES[@]}"; do printf '  - %s\n' "$name"; done
+  for name in ${FAILED_NAMES[@]+"${FAILED_NAMES[@]}"}; do printf '  - %s\n' "$name"; done
   exit 1
 fi
 printf '%s全部通过（含 SKIP）%s\n' "$C_GREEN" "$C_RESET"

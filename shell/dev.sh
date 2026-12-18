@@ -17,7 +17,7 @@
 #
 # 环境变量:
 #   MODE=local      # 使用 Docker 本地数据库（默认使用远程数据库）
-#   DB_HOST         # PostgreSQL 主机（默认 localhost 或 139.198.171.102）
+#   DB_HOST         # PostgreSQL 主机（默认 localhost）
 #   DB_PASSWORD     # PostgreSQL 密码
 #   REDIS_PASSWORD  # Redis 密码
 #
@@ -52,6 +52,7 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 CYAN='\033[0;36m'
+GRAY='\033[0;90m'
 NC='\033[0m' # No Color
 
 # 路径配置
@@ -70,6 +71,9 @@ MODE="${MODE:-remote}"  # remote 或 local
 ADMIN_PORT="${ADMIN_PORT:-9080}"
 OPENAPI_PORT="${OPENAPI_PORT:-8080}"
 CONSOLE_PORT="${CONSOLE_PORT:-3000}"
+# 本地 Docker 数据库镜像（未预装时可按需覆盖，如 POSTGRES_IMAGE=postgres:18 或 REDIS_IMAGE=redis:latest）
+POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:18-alpine}"
+REDIS_IMAGE="${REDIS_IMAGE:-redis:7-alpine}"
 
 # =============================================================================
 # 辅助函数
@@ -150,7 +154,7 @@ start_local_db() {
         -e POSTGRES_DB=contful \
         -p 5432:5432 \
         -v postgres_data:/var/lib/postgresql/data \
-        postgres:18-alpine
+        "${POSTGRES_IMAGE}"
 
     # 等待 PostgreSQL 就绪
     log_info "等待 PostgreSQL 启动..."
@@ -168,7 +172,7 @@ start_local_db() {
         --name contful-redis \
         -p 6379:6379 \
         -v redis_data:/data \
-        redis:7-alpine redis-server --appendonly yes
+        "${REDIS_IMAGE}" redis-server --appendonly yes
 
     # 等待 Redis 就绪
     log_info "等待 Redis 启动..."
@@ -369,9 +373,9 @@ show_status() {
     log_section "服务状态"
 
     echo ""
-    echo -e "  ${CYAN}Admin API${NC}   (9080): $(check_port 9080 && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}已停止${NC}")"
-    echo -e "  ${CYAN}Open API${NC}    (8080): $(check_port 8080 && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}已停止${NC}")"
-    echo -e "  ${CYAN}Console${NC}     (3000): $(check_port 3000 && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}已停止${NC}")"
+    echo -e "  ${CYAN}Admin API${NC}   (${ADMIN_PORT}): $(check_port $ADMIN_PORT && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}已停止${NC}")"
+    echo -e "  ${CYAN}Open API${NC}    (${OPENAPI_PORT}): $(check_port $OPENAPI_PORT && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}已停止${NC}")"
+    echo -e "  ${CYAN}Console${NC}     (${CONSOLE_PORT}): $(check_port $CONSOLE_PORT && echo -e "${GREEN}运行中${NC}" || echo -e "${RED}已停止${NC}")"
     echo ""
 
     # Docker 状态
@@ -433,8 +437,8 @@ start_all() {
         export REDIS_HOST="${REDIS_HOST:-localhost}"
     else
         # 远程模式，使用配置的远程地址
-        export DB_HOST="${DB_HOST:-139.198.171.102}"
-        export REDIS_HOST="${REDIS_HOST:-139.198.171.102}"
+        export DB_HOST="${DB_HOST:-localhost}"
+        export REDIS_HOST="${REDIS_HOST:-localhost}"
     fi
 
     log_section "启动 Contful 开发服务"
@@ -476,7 +480,7 @@ Contful 本地开发环境启动脚本
 
 环境变量:
   MODE=local     使用 Docker 本地数据库（默认使用远程数据库）
-  DB_HOST        PostgreSQL 主机（默认 localhost 或 139.198.171.102）
+  DB_HOST        PostgreSQL 主机（默认 localhost）
   DB_PASSWORD    PostgreSQL 密码
   REDIS_PASSWORD Redis 密码
   SECRET         JWT 签名密钥
