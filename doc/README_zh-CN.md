@@ -65,8 +65,8 @@ contful/
 
 ```bash
 # 1. 构建镜像（在 contful/ 目录执行）
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-amd64-latest .
 
 # 2. 编辑配置文件
 #    - conf/console.yaml   # Console 服务配置
@@ -133,13 +133,13 @@ psql -h <host> -U <user> -d contful -f db/init_pg.sql
 
 ```bash
 # PostgreSQL 版本（默认）
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-amd64-latest .
 
 
 # ARM64 平台
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-arm64-latest --platform linux/arm64 .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
 ```
 
 > **注意**：构建命令在 `contful/` 目录执行。使用 `--platform` 参数交叉编译时，`TARGETOS` 和 `TARGETARCH` 会自动适配。

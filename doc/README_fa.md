@@ -66,8 +66,8 @@ Log in to the admin dashboard with the following credentials after first deploym
 
 ```bash
 # 1. Build images (execute in contful/ directory)
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-amd64-latest .
 
 # 2. Edit configuration files
 #    - conf/console.yaml   # Console service config
@@ -134,13 +134,13 @@ psql -h <host> -U <user> -d contful -f db/init_pg.sql
 
 ```bash
 # PostgreSQL version (default)
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-amd64-latest .
 
 
 # ARM64 platform
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-arm64-latest --platform linux/arm64 .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
 ```
 
 > **Note**: Build commands are executed in the `contful/` directory. When cross-compiling with `--platform`, `TARGETOS` and `TARGETARCH` are automatically configured.

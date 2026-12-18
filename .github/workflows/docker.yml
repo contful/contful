@@ -5,20 +5,47 @@ on:
     branches: [main]
     tags: ['v*']
 
-# GITHUB_TOKEN 默认无 packages 写权限，必须显式声明，否则 ghcr.io 推送 403
+# 镜像推送到 Docker Hub（contful 命名空间），产物为 contful/<service>。
+#
+# 前置要求 —— 必须在仓库 Settings → Secrets and variables → Actions 中配置:
+#   DOCKERHUB_USERNAME  Docker Hub 账号（Docker Hub 用户名）
+#   DOCKERHUB_TOKEN     Docker Hub Access Token（My Account → Security → New Access Token，
+#                       权限需包含 Read & Write）
+# 未配置上述 secret 时，下方「校验 Docker Hub 凭据」步骤会直接失败并打印明确提示。
 permissions:
   contents: read
-  packages: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      # console / openapi 相互独立，任一个失败不应取消另一个
+      fail-fast: false
       matrix:
         # 社区版只有 !dm 单驱动（PostgreSQL），无 db 驱动维度
         service: [console, openapi]
     steps:
       - uses: actions/checkout@v4
+
+      # secrets 不能用于 job 级 if，故放进 step 的 env 里判断
+      - name: 校验 Docker Hub 凭据
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          missing=0
+          if [ -z "$DOCKERHUB_USERNAME" ]; then
+            echo "::error::缺少 secret DOCKERHUB_USERNAME —— 请在 Settings → Secrets and variables → Actions 中配置 Docker Hub 账号"
+            missing=1
+          fi
+          if [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::缺少 secret DOCKERHUB_TOKEN —— 请在 Settings → Secrets and variables → Actions 中配置 Docker Hub Access Token（需 Read & Write 权限）"
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "Docker Hub 凭据未就绪，无法推送 contful/* 镜像，构建终止。"
+            exit 1
+          fi
 
       # linux/arm64 交叉构建依赖 binfmt/QEMU，setup-buildx-action 不会自动安装
       - uses: docker/setup-qemu-action@v3
@@ -26,9 +53,9 @@ jobs:
 
       - uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # 统一 tag 生成：
       #   push main        → postgresql-latest + latest（可移动别名）
@@ -37,7 +64,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/contful/${{ matrix.service }}
+          images: contful/${{ matrix.service }}
           tags: |
             type=raw,value=postgresql-latest,enable={{is_default_branch}}
             type=raw,value=latest,enable={{is_default_branch}}
