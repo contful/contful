@@ -448,8 +448,9 @@ watch(
 .app-layout {
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  overflow: hidden;
+  /* 用 min-height 而非 height+overflow:hidden：内容超出视口时整页滚动，
+     侧边栏随页面一起滚动，不会出现独立滚动条（下拉框） */
+  min-height: 100vh;
   background: var(--color-bg);
 }
 
@@ -578,7 +579,7 @@ watch(
 .app-body {
   display: flex;
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
 }
 
 /* 侧边栏 */
@@ -598,7 +599,7 @@ watch(
 .sidebar-nav {
   flex: 1;
   padding: var(--space-4) var(--space-3);
-  overflow-y: auto;
+  /* 不设 overflow：菜单超出视口时由整页滚动，避免侧边栏内出现滚动条 */
 }
 
 .nav-group-label {
@@ -689,6 +690,6 @@ watch(
 .content-wrapper {
   flex: 1;
   padding: 24px;
-  overflow-y: auto;
+  /* 不设 overflow：内容超出视口时由整页滚动 */
 }
 </style>
