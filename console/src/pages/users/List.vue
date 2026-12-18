@@ -72,13 +72,12 @@
         </t-form-item>
         <t-form-item :label="`${t('users.password')} *`">
           <t-input v-model="createForm.password" :placeholder="t('users.enterPassword')" clearable />
-          <!-- 密码强度条 -->
-          <div class="password-strength">
-            <div class="strength-bar">
-              <div class="strength-fill" :class="passwordStrength.level" :style="{ width: passwordStrength.width }"></div>
-            </div>
-            <span class="strength-text" :class="passwordStrength.level">{{ passwordStrength.label }}</span>
-          </div>
+          <!-- 5 格分段强度条：位于输入框正下方，与输入框等宽 -->
+          <PasswordStrengthBar
+            v-if="createForm.password"
+            :score="passwordStrength.score"
+            :level="passwordStrength.level"
+          />
           <p class="password-hint">{{ t('users.passwordHint') }}</p>
         </t-form-item>
         <t-form-item :label="t('users.nickname')">
@@ -201,13 +200,12 @@
       <t-form label-align="top">
         <t-form-item :label="t('users.newPassword')">
           <t-input v-model="resetPwdForm.newPassword" :placeholder="t('users.enterPassword')" clearable />
-          <!-- 密码强度条 -->
-          <div class="password-strength">
-            <div class="strength-bar">
-              <div class="strength-fill" :class="resetPasswordStrength.level" :style="{ width: resetPasswordStrength.width }"></div>
-            </div>
-            <span class="strength-text" :class="resetPasswordStrength.level">{{ resetPasswordStrength.label }}</span>
-          </div>
+          <!-- 5 格分段强度条：位于输入框正下方，与输入框等宽 -->
+          <PasswordStrengthBar
+            v-if="resetPwdForm.newPassword"
+            :score="resetPasswordStrength.score"
+            :level="resetPasswordStrength.level"
+          />
           <p class="password-hint">{{ t('users.passwordHint') }}</p>
         </t-form-item>
         <t-form-item :label="t('users.confirmPassword')">
@@ -228,6 +226,8 @@ import { useI18n } from 'vue-i18n'
 import { DialogPlugin } from 'tdesign-vue-next'
 import { useUserStore } from '@/stores/user'
 import { showError, showSuccess } from '@/utils/request'
+import PasswordStrengthBar from '@/components/PasswordStrengthBar.vue'
+import { evaluatePasswordStrength } from '@/utils/password-strength'
 
 function handleError(err: unknown) {
   if (err instanceof Error) {
@@ -281,23 +281,8 @@ const createForm = reactive({
   roleIds: [] as string[],
 })
 
-// 密码强度计算
-const passwordStrength = computed(() => {
-  const pwd = createForm.password
-  if (!pwd) return { level: '', width: '0%', label: '' }
-
-  let score = 0
-  if (pwd.length >= 8) score++
-  if (pwd.length >= 12) score++
-  if (/[a-z]/.test(pwd)) score++
-  if (/[A-Z]/.test(pwd)) score++
-  if (/[0-9]/.test(pwd)) score++
-  if (/[^a-zA-Z0-9]/.test(pwd)) score++
-
-  if (score < 3) return { level: 'weak', width: '33%', label: t('users.passwordWeak') }
-  if (score < 5) return { level: 'medium', width: '66%', label: t('users.passwordMedium') }
-  return { level: 'strong', width: '100%', label: t('users.passwordStrong') }
-})
+// 密码强度计算（5 格分段）
+const passwordStrength = computed(() => evaluatePasswordStrength(createForm.password))
 
 // 编辑弹窗
 const editVisible = ref(false)
@@ -329,23 +314,8 @@ const resetPwdForm = reactive({
   confirmPassword: '',
 })
 
-// 重置密码对话框的密码强度计算
-const resetPasswordStrength = computed(() => {
-  const pwd = resetPwdForm.newPassword
-  if (!pwd) return { level: '', width: '0%', label: '' }
-
-  let score = 0
-  if (pwd.length >= 8) score++
-  if (pwd.length >= 12) score++
-  if (/[a-z]/.test(pwd)) score++
-  if (/[A-Z]/.test(pwd)) score++
-  if (/[0-9]/.test(pwd)) score++
-  if (/[^a-zA-Z0-9]/.test(pwd)) score++
-
-  if (score < 3) return { level: 'weak', width: '33%', label: t('users.passwordWeak') }
-  if (score < 5) return { level: 'medium', width: '66%', label: t('users.passwordMedium') }
-  return { level: 'strong', width: '100%', label: t('users.passwordStrong') }
-})
+// 重置密码对话框的密码强度计算（5 格分段）
+const resetPasswordStrength = computed(() => evaluatePasswordStrength(resetPwdForm.newPassword))
 
 /** 状态值 → i18n 标签文本 */
 const statusLabel = (status: string) => {
@@ -580,7 +550,7 @@ const handleVerify = async (user: User) => {
   try {
     const res: any = await verifyUser(user.id)
     const result = res.data
-    DialogPlugin.alert({
+    const dlg = DialogPlugin.alert({
       header: t('users.verifyResult'),
       body: () => h('div', { style: 'line-height:2' }, [
         h('p', [
@@ -593,6 +563,8 @@ const handleVerify = async (user: User) => {
         result.reason ? h('p', { style: 'color:var(--td-error-color)' }, result.reason) : null,
       ]),
       confirmBtn: t('common.close'),
+      // 关闭按钮需显式销毁：DialogPlugin 的 alert 不会因点击确认按钮自动关闭
+      onConfirm: () => dlg.destroy(),
     })
   } catch (error: any) {
     showError(error?.response?.data?.msg || t('users.verifyFailed'))
@@ -666,40 +638,6 @@ onMounted(() => {
 
 <style scoped>
 /* 页面特有样式：密码强度 */
-
-/* === Password strength === */
-.password-strength {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-}
-
-.strength-bar {
-  flex: 1;
-  height: 4px;
-  background: var(--color-border);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.strength-fill {
-  height: 100%;
-  transition: width 0.3s, background-color 0.3s;
-}
-
-.strength-fill.weak { background: #f85149; }
-.strength-fill.medium { background: #e3b341; }
-.strength-fill.strong { background: #3fb950; }
-
-.strength-text {
-  font-size: 12px;
-  min-width: 36px;
-}
-
-.strength-text.weak { color: #f85149; }
-.strength-text.medium { color: #e3b341; }
-.strength-text.strong { color: #3fb950; }
 
 .password-hint {
   margin-top: 4px;
