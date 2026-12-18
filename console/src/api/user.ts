@@ -73,9 +73,9 @@ export function deleteUser(id: string) {
   return del(`/users/${id}`)
 }
 
-// 更新密码
-export function updatePassword(id: string, oldPassword: string, newPassword: string) {
-  return put<void>(`/users/${id}/password`, { old_password: oldPassword, new_password: newPassword })
+// 更新当前登录用户密码（后端仅提供 PUT /users/me/password，不接受按 id 改密）
+export function updatePassword(oldPassword: string, newPassword: string) {
+  return put<void>('/users/me/password', { old_password: oldPassword, new_password: newPassword })
 }
 
 // 管理员重置用户密码（不需要旧密码）

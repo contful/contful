@@ -92,13 +92,14 @@
         <t-form :data="passwordForm" label-align="top" :rules="passwordRules" ref="passwordFormRef">
           <t-form-item :label="t('auth.newPassword')" name="newPassword">
             <t-input v-model="passwordForm.newPassword" type="password" :placeholder="t('auth.enterPassword')" clearable />
-            <!-- 密码强度条 -->
-            <div class="password-strength">
-              <div class="strength-bar">
-                <div class="strength-fill" :class="passwordStrength.level" :style="{ width: passwordStrength.width }"></div>
-              </div>
-              <span class="strength-text" :class="passwordStrength.level">{{ passwordStrength.label }}</span>
-            </div>
+            <template #help>
+              <!-- 5 格分段强度条：位于输入框正下方，与输入框等宽（不参与表单布局挤占） -->
+              <PasswordStrengthBar
+                v-if="passwordForm.newPassword"
+                :score="passwordStrength.score"
+                :level="passwordStrength.level"
+              />
+            </template>
           </t-form-item>
 
           <t-form-item :label="t('auth.confirmPassword')" name="confirmPassword">
@@ -128,6 +129,8 @@ import JSEncrypt from 'jsencrypt'
 import { sm2 } from 'sm-crypto'
 import { useUserStore } from '@/stores/user'
 import { updatePassword } from '@/api/user'
+import PasswordStrengthBar from '@/components/PasswordStrengthBar.vue'
+import { evaluatePasswordStrength } from '@/utils/password-strength'
 import { getSiteConfig } from '@/api/system-config'
 import { get } from '@/utils/request'
 
@@ -215,23 +218,8 @@ const passwordRules = computed(() => ({
   ],
 }))
 
-// 密码强度计算（使用动态策略）
-const passwordStrength = computed(() => {
-  const pwd = passwordForm.newPassword
-  if (!pwd) return { level: '', width: '0%', label: '' }
-
-  let score = 0
-  if (pwd.length >= passwordPolicy.value.min_length) score++
-  if (pwd.length >= passwordPolicy.value.min_length + 4) score++
-  if (passwordPolicy.value.require_lowercase && /[a-z]/.test(pwd)) score++
-  if (passwordPolicy.value.require_uppercase && /[A-Z]/.test(pwd)) score++
-  if (passwordPolicy.value.require_number && /[0-9]/.test(pwd)) score++
-  if (passwordPolicy.value.require_special && /[^a-zA-Z0-9]/.test(pwd)) score++
-
-  if (score < 3) return { level: 'weak', width: '33%', label: t('users.passwordWeak') }
-  if (score < 5) return { level: 'medium', width: '66%', label: t('users.passwordMedium') }
-  return { level: 'strong', width: '100%', label: t('users.passwordStrong') }
-})
+// 密码强度计算（5 格分段，与后端 isPasswordStrong 口径一致）
+const passwordStrength = computed(() => evaluatePasswordStrength(passwordForm.newPassword))
 
 // 密码强度检查（使用动态策略）
 const checkPasswordStrength = (pwd: string): boolean => {
@@ -320,21 +308,16 @@ const handleChangePassword = async () => {
     MessagePlugin.error(t('auth.passwordMismatch'))
     return
   }
+  if (!userStore.user) {
+    MessagePlugin.error(t('auth.sessionExpired'))
+    passwordExpiredDialogVisible.value = false
+    return
+  }
 
   changingPassword.value = true
   try {
-    // 获取当前用户 ID
-    const userId = userStore.user?.id
-    if (!userId) {
-      MessagePlugin.error(t('auth.sessionExpired'))
-      passwordExpiredDialogVisible.value = false
-      return
-    }
-
-    // 调用修改密码 API（需要旧密码，但这里密码已过期，应该使用 reset API）
-    // 注意：这里需要管理员权限，或者创建一个特殊的 API 端点
-    // 临时方案：使用当前登录用户的 token 调用 updatePassword API
-    await updatePassword(userId, loginForm.password, passwordForm.newPassword)
+    // 使用当前登录用户 token 修改自己的密码（PUT /users/me/password）
+    await updatePassword(loginForm.password, passwordForm.newPassword)
 
     MessagePlugin.success(t('auth.passwordChanged'))
     passwordExpiredDialogVisible.value = false
@@ -343,7 +326,9 @@ const handleChangePassword = async () => {
     loginForm.password = passwordForm.newPassword
     await userStore.login(loginForm.email, loginForm.password)
   } catch (error: any) {
-    MessagePlugin.error(error?.response?.data?.msg || t('auth.passwordChangeFailed'))
+    MessagePlugin.error(
+      error?.response?.data?.msg || error?.response?.data?.message || t('auth.passwordChangeFailed'),
+    )
   } finally {
     changingPassword.value = false
   }
@@ -374,37 +359,4 @@ const handleChangePassword = async () => {
   color: var(--td-text-color-secondary);
   text-align: center;
 }
-
-.password-strength {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-}
-
-.strength-bar {
-  flex: 1;
-  height: 4px;
-  background: var(--td-component-stroke);
-  border-radius: 2px;
-  overflow: hidden;
-}
-
-.strength-fill {
-  height: 100%;
-  transition: width 0.3s, background-color 0.3s;
-}
-
-.strength-fill.weak { background: var(--td-error-color); }
-.strength-fill.medium { background: var(--td-warning-color); }
-.strength-fill.strong { background: var(--td-success-color); }
-
-.strength-text {
-  font-size: 12px;
-  min-width: 36px;
-}
-
-.strength-text.weak { color: var(--td-error-color); }
-.strength-text.medium { color: var(--td-warning-color); }
-.strength-text.strong { color: var(--td-success-color); }
 </style>

@@ -189,7 +189,7 @@ const handleVerify = async (row: ContentSchema) => {
   try {
     const res: any = await verifySchema(row.id)
     const result = res.data
-    DialogPlugin.alert({
+    const dlg = DialogPlugin.alert({
       header: t('contentSchemas.verifyResult'),
       body: () => h('div', { style: 'line-height:2' }, [
         h('p', [
@@ -202,6 +202,8 @@ const handleVerify = async (row: ContentSchema) => {
         result.reason ? h('p', { style: 'color:var(--td-error-color)' }, result.reason) : null,
       ]),
       confirmBtn: t('common.close'),
+      // 关闭按钮需显式销毁：DialogPlugin 的 alert 不会因点击确认按钮自动关闭
+      onConfirm: () => dlg.destroy(),
     })
   } catch (e) {
     handleError(e)
