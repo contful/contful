@@ -65,8 +65,8 @@ contful/
 
 ```bash
 # 1. 이미지 빌드 (contful/ 디렉토리에서 실행)
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-amd64-latest .
 
 # 2. 설정 파일 편집
 #    - conf/console.yaml   # Console 서비스 설정
@@ -133,13 +133,13 @@ psql -h <host> -U <user> -d contful -f db/init_pg.sql
 
 ```bash
 # PostgreSQL 버전 (기본)
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-amd64-latest .
 
 
 # ARM64 플랫폼
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-arm64-latest --platform linux/arm64 .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
 ```
 
 > **참고**: 빌드 명령은 `contful/` 디렉토리에서 실행합니다. `--platform`으로 크로스 컴파일 시 `TARGETOS`와 `TARGETARCH`가 자동으로 설정됩니다.

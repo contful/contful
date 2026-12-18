@@ -100,8 +100,8 @@ cp .env.example .env
 **4. 拉取镜像并启动**
 
 ```bash
-docker pull ghcr.io/contful/console:postgresql-latest
-docker pull ghcr.io/contful/openapi:postgresql-latest
+docker pull contful/console:postgresql-latest
+docker pull contful/openapi:postgresql-latest
 docker compose -f docker/docker-compose.yaml --env-file .env up -d
 ```
 
@@ -122,8 +122,8 @@ docker compose -f docker/docker-compose.yaml --env-file .env up -d
 
 ```bash
 # 构建镜像（在 contful/ 目录执行）
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-latest .
 
 # 启动
 docker compose -f docker/docker-compose.yaml --env-file .env up -d
@@ -307,12 +307,12 @@ curl http://localhost:9080/health
 
 ```bash
 # amd64（默认）
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-amd64-latest .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-amd64-latest .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-amd64-latest .
 
 # ARM64
-docker build -f docker/Dockerfile.console -t ghcr.io/contful/console:postgresql-arm64-latest --platform linux/arm64 .
-docker build -f docker/Dockerfile.openapi -t ghcr.io/contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.console -t contful/console:postgresql-arm64-latest --platform linux/arm64 .
+docker build -f docker/Dockerfile.openapi -t contful/openapi:postgresql-arm64-latest --platform linux/arm64 .
 ```
 
 > **注意**：构建命令在 `contful/` 目录执行。使用 `--platform` 参数交叉编译时，`TARGETOS` 和 `TARGETARCH` 会自动适配。
